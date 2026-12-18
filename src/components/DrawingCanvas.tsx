@@ -33,6 +33,7 @@ import {
 import type {
   AlignmentKind,
   AutoDetectCandidate,
+  AutoDetectMode,
   BalloonDeltaStatus,
   BalloonItem,
   BalloonSource,
@@ -93,6 +94,7 @@ interface DrawingCanvasProps {
   onClearDiffOverlay: () => void;
   autoCandidates: AutoDetectCandidate[];
   isAutoDetecting: boolean;
+  autoDetectMode: AutoDetectMode;
   onSetAutoDetecting: (running: boolean) => void;
   onSetAutoCandidates: (candidates: AutoDetectCandidate[]) => void;
   onToggleAutoCandidate: (id: string) => void;
@@ -172,6 +174,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       onClearDiffOverlay,
       autoCandidates,
       isAutoDetecting,
+      autoDetectMode,
       onSetAutoDetecting,
       onSetAutoCandidates,
       onToggleAutoCandidate,
@@ -482,6 +485,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             zoneGrid,
             canvas: canvasRef.current,
             ocrRotation,
+            mode: autoDetectMode,
           });
           onSetAutoCandidates(candidates);
           if (candidates.length === 0) {
@@ -507,6 +511,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         }
       },
       [
+        autoDetectMode,
         currentPage,
         ocrRotation,
         onNotify,

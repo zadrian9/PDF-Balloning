@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type {
   AutoDetectCandidate,
+  AutoDetectMode,
   NormalizedRect,
   OcrRotation,
   ToleranceDefaults,
@@ -10,6 +11,7 @@ import { clamp01, suggestBalloonPositionForBox } from './coordinateMath';
 import { parseDimensionCallout } from './dimensionParser';
 import { recognizeCanvasRegion } from './ocrEngine';
 import type { PdfDocumentProxy } from './pdfEngine';
+import { enhancedScanAutoDetectProvider } from './scanDetector';
 
 export interface AutoDetectContext {
   pdfDoc: PdfDocumentProxy;
@@ -19,17 +21,18 @@ export interface AutoDetectContext {
   zoneGrid: ZoneGridConfig;
   canvas?: HTMLCanvasElement | null;
   ocrRotation?: OcrRotation;
+  mode?: AutoDetectMode;
 }
 
 /**
  * Tier B Pluggable Auto-Detection Provider interface.
- * Supports built-in Tier A vector clustering, built-in local scan region clustering,
- * and future lazy-loaded ONNX Runtime Web (WebGPU/WASM) or Rust/WASM detectors.
+ * Supports built-in Tier A vector clustering, built-in Sauvola adaptive + CAD line-removal
+ * scan detection, and future lazy-loaded ONNX Runtime Web (WebGPU/WASM) detectors.
  */
 export interface AutoDetectProvider {
   id: string;
   label: string;
-  tier: 'vector' | 'scan-local' | 'wasm-onnx';
+  tier: 'vector' | 'scan-local' | 'scan-enhanced' | 'wasm-onnx';
   detect: (ctx: AutoDetectContext) => Promise<AutoDetectCandidate[]>;
 }
 
@@ -575,6 +578,7 @@ export const localScanAutoDetectProvider: AutoDetectProvider = {
 
 const registeredProviders: AutoDetectProvider[] = [
   vectorPdfAutoDetectProvider,
+  enhancedScanAutoDetectProvider,
   localScanAutoDetectProvider,
 ];
 
@@ -596,24 +600,44 @@ export function getRegisteredAutoDetectProviders(): ReadonlyArray<AutoDetectProv
 }
 
 /**
- * Runs Tier A Vector Auto-Detection first; if zero vector candidates exist and a
- * rendered canvas is supplied (scanned drawing), falls back to the highest-priority
- * Tier B scan/WASM provider.
+ * Runs local auto-detection according to the selected AutoDetectMode:
+ * - 'auto': Tier A Vector PDF first; if zero vector candidates exist and a rendered
+ *   canvas is present, falls back to the highest-priority Tier B provider
+ *   (custom wasm-onnx > Sauvola adaptive + CAD line-removal > basic scan CC).
+ * - 'vector-only': Strictly Tier A vector text clustering.
+ * - 'scan-enhanced': Directly runs Tier B Sauvola adaptive + CAD line-removal scan detection
+ *   (ideal for scanned prints or CAD exports with stroked/outlined fonts).
  */
 export async function runAutoBalloonDetection(
   ctx: AutoDetectContext
 ): Promise<{ candidates: AutoDetectCandidate[]; usedProvider: AutoDetectProvider }> {
+  const mode = ctx.mode ?? 'auto';
+
+  if (mode === 'scan-enhanced') {
+    const scanProvider =
+      registeredProviders.find((p) => p.tier === 'wasm-onnx') ??
+      registeredProviders.find((p) => p.tier === 'scan-enhanced') ??
+      localScanAutoDetectProvider;
+    const scanCandidates = await scanProvider.detect(ctx);
+    return {
+      candidates: scanCandidates,
+      usedProvider: scanProvider,
+    };
+  }
+
   const vectorCandidates = await vectorPdfAutoDetectProvider.detect(ctx);
-  if (vectorCandidates.length > 0 || !ctx.canvas) {
+  if (mode === 'vector-only' || vectorCandidates.length > 0 || !ctx.canvas) {
     return {
       candidates: vectorCandidates,
       usedProvider: vectorPdfAutoDetectProvider,
     };
   }
 
-  // Prefer custom wasm-onnx provider if registered, else built-in local scan provider
+  // Prefer custom wasm-onnx provider > Sauvola enhanced scan > basic local scan provider
   const scanProvider =
-    registeredProviders.find((p) => p.tier === 'wasm-onnx') ?? localScanAutoDetectProvider;
+    registeredProviders.find((p) => p.tier === 'wasm-onnx') ??
+    registeredProviders.find((p) => p.tier === 'scan-enhanced') ??
+    localScanAutoDetectProvider;
   const scanCandidates = await scanProvider.detect(ctx);
   return {
     candidates: scanCandidates,

@@ -54,6 +54,11 @@ This document tracks architecture invariants, completed milestones, known browse
   - *Tier B (Pluggable Provider Registry):* `AutoDetectProvider` interface (`registerAutoDetectProvider`) with built-in local connected-component scan fallback (`localScanAutoDetectProvider`) and clean extension hook for future lazy-loaded ONNX Runtime Web / Rust WASM models.
 - [x] **Offline-First PWA Compliance:** `vite-plugin-pwa` with precached app shell + local fonts + PDF.js worker, relative `./` manifest paths for GitHub Pages subpath safety, valid PNG icons (`192x192`, `512x512`, `maskable`, `180x180` Apple touch icon), in-app `PWAInstallButton` (Chromium prompt + iOS Safari guide), and `OfflineIndicator` banner.
 
+### Pro Extras (Post-Phase 3 Enhancements) — COMPLETE
+- [x] **Sauvola Adaptive + CAD Line-Removal Scan Detector (`src/utils/scanDetector.ts`):** O(1) integral-image Sauvola local adaptive thresholding for unevenly illuminated scans, morphological horizontal/vertical run-length CAD line removal (`stripLongCadLines`), stacked-region text clustering, and an in-app **Local Auto-Ballooning Engine** selector (`Auto`, `Vector PDF Only`, `Sauvola + Line Strip`) in Settings.
+- [x] **Custom Balloon Style Presets (`src/utils/stylePresets.ts`):** 5 built-in engineering presets (`ASME Red Ring`, `Aerospace Solid Red`, `QA Blueprint Hex`, `Critical Inspection Flag`, `High-Contrast Ink Square`) with live miniature SVG badges, save/delete custom presets persisted in `localStorage`, and `.json` team Import/Export.
+- [x] **Multi-Sheet Batch Export & Complete FAIR Package ZIP (`src/utils/exportBatch.ts`):** Local browser-side `jszip` bundling for **Full Inspection Package (`.zip`)** (all-sheets vector PDF, `sheets/` individual per-sheet vector PDFs, 3-tab AS9102 FAIR `.xlsx`, Shop Sheet `.xlsx`, CSV, and `.balloon.json`), **Batch Per-Sheet PDFs (`.zip`)**, and **Current Sheet Only (PDF)**.
+
 ---
 
 ## 4. Critical Engineering Gotchas (Do Not Regress!)
@@ -82,10 +87,11 @@ This document tracks architecture invariants, completed milestones, known browse
 - `src/utils/iso2768.ts` — Complete ISO 2768-1 (`f/m/c/v` linear, broken edges, angular) and ISO 2768-2 (`H/K/L` flatness/straightness, perpendicularity, symmetry, circular runout) lookup tables.
 - `src/utils/coordinateMath.ts` — Normalized transforms, `0°/90°/180°/270°` PDF math, perimeter leader segment, arrowhead wings, polygon shape vertices, alignment/distribution math, drawing zone lookup.
 - `src/utils/dimensionParser.ts` — Callout regex/grammar parser, ASME decimal & ISO 2768 lookup, unit auto-detection, Inch ↔ mm conversion (`× 25.4`), GD&T FCF formatter, live Min/Max math.
-- `src/utils/autoBalloon.ts` — Tier A local vector PDF callout detector (border/title-block filtering + stacked tolerance clustering) and Tier B pluggable `AutoDetectProvider` registry with built-in local scan fallback.
+- `src/utils/autoBalloon.ts` & `src/utils/scanDetector.ts` — Tier A local vector PDF callout detector, Tier B Sauvola adaptive binarization + CAD line-removal scan detector, and pluggable `AutoDetectProvider` registry.
+- `src/utils/stylePresets.ts` — Built-in & custom balloon style preset catalog, `localStorage` persistence, and JSON import/export.
 - `src/utils/pdfEngine.ts` — Legacy PDF.js worker loader, image-to-PDF wrapper, serialized DPR-clamped canvas renderer, vector text box extractor, local 2-sheet sample print generator.
 - `src/utils/ocrEngine.ts` — Lazy `tesseract.js` Web Worker with `2.5x` upscale, `'auto'` vertical confidence selection (`270°` vs `90°`), `0°/90°/270°` rotation, and Otsu binarization.
-- `src/utils/exportPdf.ts` — `pdf-lib` rotation-aware vector stamping (`circle`, `hexagon`, `square`, `flag`, arrowheads, fill opacity, Delta FAIR colors, upright centered numerals, optional boxes).
+- `src/utils/exportPdf.ts` & `src/utils/exportBatch.ts` — `pdf-lib` rotation-aware vector stamping (all-sheets, single-sheet, per-sheet PDFs) and `jszip` batch / complete FAIR package ZIP builders.
 - `src/utils/exportExcel.ts` — `exceljs` full 3-tab AS9102 Rev C FAIR (Forms 1–3 with cross-sheet synced formulas), customizable Shop Inspection Sheet (`N=1/3/5/10`, live Pass/Fail formulas & OOT conditional formatting), template JSON serializer, and CSV exporter.
 - `src/hooks/usePWAInstall.ts` & `src/components/PWAInstallButton.tsx` — Standalone detection, Chromium `beforeinstallprompt` install button, iOS Safari install guide, and offline status indicator.
 - `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SettingsModal.tsx`, `FairFormsModal.tsx` — Main workbench UI.

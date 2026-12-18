@@ -234,6 +234,8 @@ export interface ZoneGridConfig {
   };
 }
 
+export type AutoDetectMode = 'auto' | 'vector-only' | 'scan-enhanced';
+
 export interface BalloonStyle {
   shape: 'circle' | 'hexagon' | 'square' | 'flag';
   radiusPx: number; // Base display radius at zoom 1.0 (maps 1:1 to PDF pts)
@@ -244,6 +246,13 @@ export interface BalloonStyle {
   fillOpacity: number;
   showCaptureBoxes: boolean;
   leaderStyle: 'line' | 'arrow' | 'none';
+}
+
+export interface BalloonStylePreset {
+  id: string;
+  name: string;
+  builtIn?: boolean;
+  style: BalloonStyle;
 }
 
 export interface NumberingConfig {

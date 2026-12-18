@@ -238,3 +238,65 @@ export async function exportBalloonedPdfBytes(
 
   return pdfDoc.save();
 }
+
+/**
+ * Extracts a single 1-indexed sheet from the original PDF and stamps only that
+ * sheet's vector balloons onto it (preserving original page size & /Rotate).
+ */
+export async function exportSingleSheetPdfBytes(
+  originalPdfBytes: Uint8Array,
+  pageNumber: number,
+  balloons: BalloonItem[],
+  style: BalloonStyle
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
+  const pageCount = srcDoc.getPageCount();
+  const idx = Math.max(0, Math.min(pageCount - 1, pageNumber - 1));
+
+  const singleDoc = await PDFDocument.create();
+  const [copied] = await singleDoc.copyPages(srcDoc, [idx]);
+  singleDoc.addPage(copied);
+  const singleBaseBytes = await singleDoc.save();
+
+  const sheetBalloons = balloons
+    .filter((b) => b.page === idx + 1)
+    .map((b) => ({ ...b, page: 1 }));
+
+  return exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style);
+}
+
+/**
+ * Produces one standalone vector-stamped PDF per sheet in the drawing set,
+ * ideal for multi-sheet batch ZIP exports and shop-floor traveler packets.
+ */
+export async function exportPerSheetPdfFiles(
+  originalPdfBytes: Uint8Array,
+  balloons: BalloonItem[],
+  style: BalloonStyle,
+  stem: string
+): Promise<Array<{ pageNumber: number; fileName: string; bytes: Uint8Array }>> {
+  const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
+  const pageCount = srcDoc.getPageCount();
+  const padDigits = pageCount >= 100 ? 3 : 2;
+  const results: Array<{ pageNumber: number; fileName: string; bytes: Uint8Array }> = [];
+
+  for (let p = 1; p <= pageCount; p++) {
+    const singleDoc = await PDFDocument.create();
+    const [copied] = await singleDoc.copyPages(srcDoc, [p - 1]);
+    singleDoc.addPage(copied);
+    const singleBaseBytes = await singleDoc.save();
+    const sheetBalloons = balloons
+      .filter((b) => b.page === p)
+      .map((b) => ({ ...b, page: 1 }));
+    const stamped = await exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style);
+    const label = String(p).padStart(padDigits, '0');
+    results.push({
+      pageNumber: p,
+      fileName: `${stem}_sheet_${label}.pdf`,
+      bytes: stamped,
+    });
+  }
+
+  return results;
+}
+

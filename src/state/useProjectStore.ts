@@ -10,9 +10,11 @@ import {
   DEFAULT_ZONE_GRID,
   type AlignmentKind,
   type AutoDetectCandidate,
+  type AutoDetectMode,
   type BalloonItem,
   type BalloonSource,
   type BalloonStyle,
+  type BalloonStylePreset,
   type DistributionKind,
   type FairForm1Data,
   type FairForm2Data,
@@ -60,6 +62,11 @@ import {
   parseProjectJson,
   saveSessionToIndexedDb,
 } from './persistence';
+import {
+  BUILT_IN_BALLOON_PRESETS,
+  loadCustomStylePresets,
+  saveCustomStylePresets,
+} from '../utils/stylePresets';
 
 export interface ToastNotice {
   id: number;
@@ -147,9 +154,15 @@ export function useProjectStore() {
   const [diffOverlayEnabled, setDiffOverlayEnabled] = useState<boolean>(false);
   const [diffOpacity, setDiffOpacity] = useState<number>(0.85);
 
-  // Phase 3: Local Auto-Ballooning candidate review state
+  // Phase 3 & Extras: Local Auto-Ballooning candidate review & detector mode
   const [autoCandidates, setAutoCandidates] = useState<AutoDetectCandidate[]>([]);
   const [isAutoDetecting, setIsAutoDetecting] = useState<boolean>(false);
+  const [autoDetectMode, setAutoDetectMode] = useState<AutoDetectMode>('auto');
+
+  // Custom balloon style presets (persisted in localStorage)
+  const [customStylePresets, setCustomStylePresets] = useState<BalloonStylePreset[]>(() =>
+    loadCustomStylePresets()
+  );
 
   // Project inspection data
   const [fairHeader, setFairHeader] = useState<FairHeader>(DEFAULT_FAIR_HEADER);
@@ -1232,6 +1245,61 @@ export function useProjectStore() {
     setAutoCandidates([]);
   }, []);
 
+  const saveCurrentStyleAsPreset = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const preset: BalloonStylePreset = {
+        id: makeId('preset'),
+        name: trimmed,
+        builtIn: false,
+        style: { ...balloonStyle },
+      };
+      setCustomStylePresets((prev) => {
+        const next = [...prev, preset];
+        saveCustomStylePresets(next);
+        return next;
+      });
+      notify(`Saved balloon style preset "${trimmed}".`, 'success');
+    },
+    [balloonStyle, notify]
+  );
+
+  const deleteCustomStylePreset = useCallback(
+    (id: string) => {
+      setCustomStylePresets((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        saveCustomStylePresets(next);
+        return next;
+      });
+      notify('Deleted custom balloon style preset.', 'info');
+    },
+    [notify]
+  );
+
+  const importCustomStylePresets = useCallback(
+    (incoming: BalloonStylePreset[]) => {
+      if (incoming.length === 0) return;
+      setCustomStylePresets((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const merged = [
+          ...prev,
+          ...incoming.map((p) => ({
+            ...p,
+            builtIn: false,
+            id: existingIds.has(p.id) ? makeId('preset') : p.id,
+          })),
+        ];
+        saveCustomStylePresets(merged);
+        return merged;
+      });
+      notify(`Imported ${incoming.length} custom balloon style preset(s).`, 'success');
+    },
+    [notify]
+  );
+
+  const allStylePresets = [...BUILT_IN_BALLOON_PRESETS, ...customStylePresets];
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
@@ -1261,11 +1329,13 @@ export function useProjectStore() {
     setDiffOpacity,
     clearDiffOverlay,
 
-    // Phase 3: Local Auto-Ballooning
+    // Phase 3 & Extras: Local Auto-Ballooning
     autoCandidates,
     setAutoCandidates,
     isAutoDetecting,
     setIsAutoDetecting,
+    autoDetectMode,
+    setAutoDetectMode,
     toggleAutoCandidate,
     commitAutoCandidates,
     dismissAutoCandidates,
@@ -1287,6 +1357,11 @@ export function useProjectStore() {
     setZoneGrid,
     balloonStyle,
     setBalloonStyle,
+    stylePresets: allStylePresets,
+    customStylePresets,
+    saveCurrentStyleAsPreset,
+    deleteCustomStylePreset,
+    importCustomStylePresets,
     numbering,
     setNumbering,
     balloons,

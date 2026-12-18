@@ -1,16 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookmarkPlus, Download, Trash2, Upload, X } from 'lucide-react';
 import {
   INCH_DECIMAL_DEFAULTS,
   MM_DECIMAL_DEFAULTS,
+  type AutoDetectMode,
   type BalloonStyle,
+  type BalloonStylePreset,
   type Iso2768GeoClass,
   type Iso2768LinearClass,
   type PrintUnitMode,
   type ToleranceDefaults,
   type ZoneGridConfig,
 } from '../types';
+import { getBalloonShapeVertices } from '../utils/coordinateMath';
+import { triggerFileDownload } from '../utils/exportExcel';
 import { lookupIso2768Geometric, lookupIso2768Linear } from '../utils/iso2768';
+import { parseStylePresetsJson, serializeStylePresetsJson } from '../utils/stylePresets';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -20,9 +25,65 @@ interface SettingsModalProps {
   onSetUnitPreference: (pref: PrintUnitMode) => void;
   balloonStyle: BalloonStyle;
   onChangeBalloonStyle: (next: BalloonStyle) => void;
+  stylePresets: BalloonStylePreset[];
+  onSaveStylePreset: (name: string) => void;
+  onDeleteStylePreset: (id: string) => void;
+  onImportStylePresets: (presets: BalloonStylePreset[]) => void;
+  autoDetectMode: AutoDetectMode;
+  onChangeAutoDetectMode: (mode: AutoDetectMode) => void;
   zoneGrid: ZoneGridConfig;
   onChangeZoneGrid: (next: ZoneGridConfig) => void;
+  onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
+
+const PresetShapeBadge: React.FC<{ style: BalloonStyle }> = ({ style }) => {
+  const r = 9;
+  const cx = 12;
+  const cy = 12;
+  const pts =
+    style.shape !== 'circle'
+      ? getBalloonShapeVertices(style.shape, r)
+          .map((p) => `${(cx + p.x).toFixed(1)},${(cy + p.y).toFixed(1)}`)
+          .join(' ')
+      : '';
+
+  return (
+    <svg width={24} height={24} viewBox="0 0 24 24" className="shrink-0">
+      {style.shape === 'circle' ? (
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r}
+          fill={style.fillColor}
+          fillOpacity={style.fillOpacity}
+          stroke={style.strokeColor}
+          strokeWidth={1.6}
+        />
+      ) : (
+        <polygon
+          points={pts}
+          fill={style.fillColor}
+          fillOpacity={style.fillOpacity}
+          stroke={style.strokeColor}
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+        />
+      )}
+      <text
+        x={cx}
+        y={cy}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fill={style.textColor}
+        fontSize={8.5}
+        fontWeight={700}
+        fontFamily="IBM Plex Mono, ui-monospace, monospace"
+      >
+        1
+      </text>
+    </svg>
+  );
+};
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -32,11 +93,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetUnitPreference,
   balloonStyle,
   onChangeBalloonStyle,
+  stylePresets,
+  onSaveStylePreset,
+  onDeleteStylePreset,
+  onImportStylePresets,
+  autoDetectMode,
+  onChangeAutoDetectMode,
   zoneGrid,
   onChangeZoneGrid,
+  onNotify,
 }) => {
   const [colsInput, setColsInput] = useState(zoneGrid.cols.join(', '));
   const [rowsInput, setRowsInput] = useState(zoneGrid.rows.join(', '));
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const presetFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -364,85 +434,152 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeBalloonStyle({
-                    ...balloonStyle,
-                    strokeColor: '#DC2626',
-                    fillColor: '#FFFFFF',
-                    textColor: '#DC2626',
-                  })
-                }
-                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Red Ring (Default)
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeBalloonStyle({
-                    ...balloonStyle,
-                    strokeColor: '#DC2626',
-                    fillColor: '#DC2626',
-                    textColor: '#FFFFFF',
-                  })
-                }
-                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Solid Red
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeBalloonStyle({
-                    ...balloonStyle,
-                    strokeColor: '#1D4ED8',
-                    fillColor: '#FFFFFF',
-                    textColor: '#1D4ED8',
-                  })
-                }
-                className="h-7 px-2.5 rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Cobalt Ring
-              </button>
-
-              <div className="flex items-center gap-2 ml-auto">
-                <label className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                  <span>Ring</span>
+            {/* Custom & Built-in Balloon Style Presets */}
+            <div className="space-y-2 p-3 rounded-md bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  Style Presets
+                </span>
+                <div className="flex items-center gap-1.5">
                   <input
-                    type="color"
-                    value={balloonStyle.strokeColor}
-                    onChange={(e) =>
-                      onChangeBalloonStyle({ ...balloonStyle, strokeColor: e.target.value })
-                    }
-                    className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    ref={presetFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        const imported = parseStylePresetsJson(await f.text());
+                        onImportStylePresets(imported);
+                      } catch (err) {
+                        onNotify(
+                          err instanceof Error ? err.message : 'Failed to import presets JSON.',
+                          'error'
+                        );
+                      }
+                    }}
                   />
-                </label>
-                <label className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                  <span>Fill</span>
-                  <input
-                    type="color"
-                    value={balloonStyle.fillColor}
-                    onChange={(e) =>
-                      onChangeBalloonStyle({ ...balloonStyle, fillColor: e.target.value })
-                    }
-                    className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                  <span>Text</span>
-                  <input
-                    type="color"
-                    value={balloonStyle.textColor}
-                    onChange={(e) =>
-                      onChangeBalloonStyle({ ...balloonStyle, textColor: e.target.value })
-                    }
-                    className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                  />
-                </label>
+                  <button
+                    type="button"
+                    onClick={() => presetFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    title="Import shared presets JSON"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Import</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const json = serializeStylePresetsJson(stylePresets);
+                      const blob = new Blob([json], { type: 'application/json' });
+                      triggerFileDownload(blob, 'printballoon_style_presets.json');
+                      onNotify('Exported custom style presets JSON.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    title="Export custom presets as JSON"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Export</span>
+                  </button>
+                </div>
               </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {stylePresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-blue-500 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onChangeBalloonStyle({ ...preset.style })}
+                      className="inline-flex items-center gap-1.5 h-7 px-2 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      title={`Apply "${preset.name}" preset`}
+                    >
+                      <PresetShapeBadge style={preset.style} />
+                      <span>{preset.name}</span>
+                    </button>
+                    {!preset.builtIn && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteStylePreset(preset.id)}
+                        className="inline-flex items-center justify-center w-6 h-7 text-slate-400 hover:text-red-600 border-l border-slate-200 dark:border-slate-700 cursor-pointer"
+                        title={`Delete "${preset.name}"`}
+                        aria-label={`Delete preset ${preset.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && presetNameInput.trim()) {
+                      onSaveStylePreset(presetNameInput);
+                      setPresetNameInput('');
+                    }
+                  }}
+                  placeholder="Save current style as preset (e.g. Boeing FAIR Red)…"
+                  className="flex-1 h-7 px-2 text-xs rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  disabled={!presetNameInput.trim()}
+                  onClick={() => {
+                    onSaveStylePreset(presetNameInput);
+                    setPresetNameInput('');
+                  }}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[11px] font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-40 cursor-pointer"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Save Preset</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Ring</span>
+                <input
+                  type="color"
+                  value={balloonStyle.strokeColor}
+                  onChange={(e) =>
+                    onChangeBalloonStyle({ ...balloonStyle, strokeColor: e.target.value })
+                  }
+                  className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Fill</span>
+                <input
+                  type="color"
+                  value={balloonStyle.fillColor}
+                  onChange={(e) =>
+                    onChangeBalloonStyle({ ...balloonStyle, fillColor: e.target.value })
+                  }
+                  className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Text</span>
+                <input
+                  type="color"
+                  value={balloonStyle.textColor}
+                  onChange={(e) =>
+                    onChangeBalloonStyle({ ...balloonStyle, textColor: e.target.value })
+                  }
+                  className="w-6 h-6 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                />
+              </label>
             </div>
 
             <div className="grid grid-cols-3 gap-3 items-center">
@@ -604,6 +741,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full h-7 px-2 font-mono tabular-nums rounded bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
                   />
                 </label>
+              ))}
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* 4. Local Auto-Ballooning Detector Engine */}
+          <section className="space-y-2.5">
+            <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+              Local Auto-Ballooning Engine
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  [
+                    'auto',
+                    'Auto (Recommended)',
+                    'Vector PDF first; falls back to Sauvola scan detector on rasters.',
+                  ],
+                  [
+                    'vector-only',
+                    'Vector PDF Only',
+                    'Fastest; reads CAD vector text runs and clusters stacked tolerances.',
+                  ],
+                  [
+                    'scan-enhanced',
+                    'Sauvola + Line Strip',
+                    'Adaptive thresholding + CAD line removal for scans & stroked fonts.',
+                  ],
+                ] as Array<[AutoDetectMode, string, string]>
+              ).map(([mode, title, desc]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onChangeAutoDetectMode(mode)}
+                  className={`p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
+                    autoDetectMode === mode
+                      ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-500 text-slate-900 dark:text-slate-100'
+                      : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="font-medium text-xs">{title}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    {desc}
+                  </div>
+                </button>
               ))}
             </div>
           </section>

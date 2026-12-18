@@ -13,7 +13,11 @@ import {
   generateShopSheetWorkbook,
   triggerFileDownload,
 } from './utils/exportExcel';
-import { exportBalloonedPdfBytes } from './utils/exportPdf';
+import {
+  generateFullInspectionPackageZip,
+  generatePerSheetPdfZip,
+} from './utils/exportBatch';
+import { exportBalloonedPdfBytes, exportSingleSheetPdfBytes } from './utils/exportPdf';
 
 function safeExportStem(partNumber: string, fileName: string): string {
   const raw = (partNumber || fileName || 'print_inspection').replace(/\.[^.]+$/, '');
@@ -168,6 +172,86 @@ export default function App() {
     }
   };
 
+  const handleExportCurrentSheetPdf = async () => {
+    if (!store.originalPdfBytes) return;
+    store.setIsExporting(true);
+    try {
+      const stamped = await exportSingleSheetPdfBytes(
+        store.originalPdfBytes,
+        store.currentPage,
+        store.balloons,
+        store.balloonStyle
+      );
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const sheetTag = String(store.currentPage).padStart(2, '0');
+      const blob = new Blob([new Uint8Array(stamped)], { type: 'application/pdf' });
+      triggerFileDownload(blob, `${stem}_sheet_${sheetTag}.pdf`);
+      store.notify(`Exported Sheet ${store.currentPage} vector PDF.`, 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to export current sheet PDF.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
+  const handleExportBatchSheetZip = async () => {
+    if (!store.originalPdfBytes) return;
+    store.setIsExporting(true);
+    try {
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const zipBytes = await generatePerSheetPdfZip(
+        store.originalPdfBytes,
+        store.balloons,
+        store.balloonStyle,
+        stem
+      );
+      const blob = new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' });
+      triggerFileDownload(blob, `${stem}_per_sheet_PDFs.zip`);
+      store.notify(`Exported ${store.pageCount} per-sheet vector PDFs as ZIP.`, 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to create batch per-sheet ZIP.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
+  const handleExportFullPackageZip = async () => {
+    store.setIsExporting(true);
+    try {
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const zipBytes = await generateFullInspectionPackageZip({
+        originalPdfBytes: store.originalPdfBytes,
+        fileName: store.fileName,
+        stem,
+        fairHeader: store.fairHeader,
+        fairForm1: store.fairForm1,
+        fairForm2: store.fairForm2,
+        shopTemplate: store.shopTemplate,
+        tolerances: store.tolerances,
+        zoneGrid: store.zoneGrid,
+        balloonStyle: store.balloonStyle,
+        numbering: store.numbering,
+        balloons: store.balloons,
+      });
+      const blob = new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' });
+      triggerFileDownload(blob, `${stem}_FAIR_Inspection_Package.zip`);
+      store.notify('Exported complete FAIR & Shop Inspection Package (.zip).', 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to create inspection package ZIP.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
   const handleExportAs9102 = async () => {
     store.setIsExporting(true);
     try {
@@ -285,6 +369,9 @@ export default function App() {
         onLoadProjectJson={store.loadProjectJsonFile}
         onSaveProjectJson={handleSaveProjectJson}
         onExportPdf={handleExportPdf}
+        onExportCurrentSheetPdf={handleExportCurrentSheetPdf}
+        onExportBatchSheetZip={handleExportBatchSheetZip}
+        onExportFullPackageZip={handleExportFullPackageZip}
         onExportAs9102={handleExportAs9102}
         onExportShopSheet={handleExportShopSheet}
         onExportCsv={handleExportCsv}
@@ -323,6 +410,7 @@ export default function App() {
             onClearDiffOverlay={store.clearDiffOverlay}
             autoCandidates={store.autoCandidates}
             isAutoDetecting={store.isAutoDetecting}
+            autoDetectMode={store.autoDetectMode}
             onSetAutoDetecting={store.setIsAutoDetecting}
             onSetAutoCandidates={store.setAutoCandidates}
             onToggleAutoCandidate={store.toggleAutoCandidate}
@@ -403,8 +491,15 @@ export default function App() {
         onSetUnitPreference={store.setUnitPreference}
         balloonStyle={store.balloonStyle}
         onChangeBalloonStyle={store.setBalloonStyle}
+        stylePresets={store.stylePresets}
+        onSaveStylePreset={store.saveCurrentStyleAsPreset}
+        onDeleteStylePreset={store.deleteCustomStylePreset}
+        onImportStylePresets={store.importCustomStylePresets}
+        autoDetectMode={store.autoDetectMode}
+        onChangeAutoDetectMode={store.setAutoDetectMode}
         zoneGrid={store.zoneGrid}
         onChangeZoneGrid={store.setZoneGrid}
+        onNotify={store.notify}
       />
 
       <FairFormsModal

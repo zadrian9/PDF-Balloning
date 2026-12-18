@@ -8,6 +8,7 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  FolderArchive,
   FolderOpen,
   GitCompareArrows,
   Loader2,
@@ -76,6 +77,9 @@ interface ToolbarProps {
   onLoadProjectJson: (file: File) => void;
   onSaveProjectJson: () => void;
   onExportPdf: () => void;
+  onExportCurrentSheetPdf: () => void;
+  onExportBatchSheetZip: () => void;
+  onExportFullPackageZip: () => void;
   onExportAs9102: () => void;
   onExportShopSheet: () => void;
   onExportCsv: () => void;
@@ -121,6 +125,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onLoadProjectJson,
   onSaveProjectJson,
   onExportPdf,
+  onExportCurrentSheetPdf,
+  onExportBatchSheetZip,
+  onExportFullPackageZip,
   onExportAs9102,
   onExportShopSheet,
   onExportCsv,
@@ -560,7 +567,26 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           </button>
 
           {exportOpen && (
-            <div className="absolute right-0 mt-1.5 w-60 rounded-lg bg-white dark:bg-[#161F2E] border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-50">
+            <div className="absolute right-0 mt-1.5 w-72 rounded-lg bg-white dark:bg-[#161F2E] border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-50">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportFullPackageZip();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs text-slate-800 dark:text-slate-100 bg-slate-50/80 dark:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
+              >
+                <FolderArchive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div>
+                  <div className="font-semibold">Full Inspection Package (.zip)</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    All PDFs + per-sheet PDFs + FAIR + Shop + CSV + JSON
+                  </div>
+                </div>
+              </button>
+
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+
               <button
                 type="button"
                 disabled={!hasDocument}
@@ -572,12 +598,41 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               >
                 <FileText className="w-4 h-4 text-red-600 shrink-0" />
                 <div>
-                  <div className="font-medium">Ballooned PDF (Vector)</div>
+                  <div className="font-medium">Ballooned PDF (All Sheets, Vector)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     Stamps shapes, arrows &amp; boxes onto PDF
                   </div>
                 </div>
               </button>
+
+              {hasDocument && pageCount > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportOpen(false);
+                      onExportCurrentSheetPdf();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
+                    <span>Current Sheet Only (Sheet {currentPage} PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportOpen(false);
+                      onExportBatchSheetZip();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
+                    <span>Batch Per-Sheet PDFs ({pageCount} files, .zip)</span>
+                  </button>
+                </>
+              )}
+
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
 
               <button
                 type="button"
