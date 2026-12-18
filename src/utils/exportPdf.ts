@@ -244,8 +244,8 @@ export async function exportBalloonedPdfBytes(
       });
     }
 
-    // 3. Visually upright, centered characteristic number
-    const label = item.charNo || '?';
+    // 3. Visually upright, centered characteristic number (WinAnsi-safe for StandardFonts)
+    const label = toWinAnsiSafeText(item.charNo || '?') || '?';
     const baseSize =
       label.length <= 2
         ? radiusPt * 0.95
@@ -297,14 +297,14 @@ export async function exportBalloonedPdfBytes(
       opacity: 0.04,
     });
 
-    if (cloud.label.trim()) {
-      const labelText = cloud.label.trim();
+    const labelText = toWinAnsiSafeText(cloud.label.trim());
+    if (labelText) {
       const fontSize = 8.5;
       const textWidth = font.widthOfTextAtSize(labelText, fontSize);
       const capHeight = fontSize * 0.72;
       const badgeAnchor = normalizedToPdfPoint(
-        Math.min(0.98, cloud.rect.x + cloud.rect.w),
-        Math.max(0.02, cloud.rect.y),
+        Math.min(0.96, cloud.rect.x + cloud.rect.w),
+        Math.max(0.015, cloud.rect.y - 0.012),
         pageW,
         pageH,
         rot
@@ -328,6 +328,32 @@ export async function exportBalloonedPdfBytes(
   }
 
   return pdfDoc.save();
+}
+
+/**
+ * Maps common engineering Unicode symbols and strips any remaining characters
+ * outside WinAnsi (0x20-0x7E, 0xA0-0xFF) so StandardFonts.HelveticaBold never throws.
+ */
+export function toWinAnsiSafeText(raw: string): string {
+  const mapped = raw
+    .replace(/[Δ∆]/g, 'D')
+    .replace(/[⌀∅]/g, 'Ø')
+    .replace(/[–—−]/g, '-')
+    .replace(/×/g, 'x')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/[•·]/g, '-')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
+
+  let out = '';
+  for (let i = 0; i < mapped.length; i++) {
+    const code = mapped.charCodeAt(i);
+    if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff)) {
+      out += mapped[i];
+    }
+  }
+  return out.trim();
 }
 
 /**

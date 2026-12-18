@@ -764,15 +764,20 @@ export async function generateShopSheetWorkbook(
   title.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   ws.getRow(1).height = 25;
 
-  // Sub-header metadata row split cleanly into 4 quarters
+  // Sub-header metadata row split cleanly into 4 quarters (guard against single-cell degenerate merges)
   const q1 = Math.max(1, Math.floor(totalCols / 4));
   const q2 = Math.max(q1 + 1, Math.floor((totalCols * 2) / 4));
   const q3 = Math.max(q2 + 1, Math.floor((totalCols * 3) / 4));
+  const safeMergeRow2 = (startCol: number, endCol: number) => {
+    if (endCol > startCol) {
+      ws.mergeCells(`${colIndexToLetter(startCol)}2:${colIndexToLetter(endCol)}2`);
+    }
+  };
 
-  ws.mergeCells(`A2:${colIndexToLetter(q1)}2`);
-  ws.mergeCells(`${colIndexToLetter(q1 + 1)}2:${colIndexToLetter(q2)}2`);
-  ws.mergeCells(`${colIndexToLetter(q2 + 1)}2:${colIndexToLetter(q3)}2`);
-  ws.mergeCells(`${colIndexToLetter(q3 + 1)}2:${lastColLetter}2`);
+  safeMergeRow2(1, q1);
+  safeMergeRow2(q1 + 1, q2);
+  safeMergeRow2(q2 + 1, q3);
+  safeMergeRow2(q3 + 1, totalCols);
 
   ws.getCell('A2').value = `Part No: ${header.partNumber || '—'}`;
   ws.getCell(`${colIndexToLetter(q1 + 1)}2`).value = `Part Name: ${header.partName || '—'}`;
@@ -836,10 +841,13 @@ export async function generateShopSheetWorkbook(
         return getShopCellValue(b, def.key);
       }
       if (def.sampleIdx !== undefined) {
+        const m0 = b.measuredValues[0];
         const raw =
           def.sampleIdx === 0
-            ? b.measuredValues[0] ?? b.results ?? ''
-            : b.measuredValues[def.sampleIdx] ?? '';
+            ? m0 !== undefined && m0 !== ''
+              ? m0
+              : (b.results ?? '')
+            : (b.measuredValues[def.sampleIdx] ?? '');
         return parseNumericOrRaw(raw);
       }
       if (def.isPassFail && (minLetter || maxLetter) && firstSampleLetter && lastSampleLetter) {
@@ -866,7 +874,13 @@ export async function generateShopSheetWorkbook(
         if (hasMin || hasMax) {
           const measuredNums: number[] = [];
           for (let s = 0; s < sampleCount; s++) {
-            const raw = s === 0 ? b.measuredValues[0] ?? b.results ?? '' : b.measuredValues[s] ?? '';
+            const m0 = b.measuredValues[0];
+            const raw =
+              s === 0
+                ? m0 !== undefined && m0 !== ''
+                  ? m0
+                  : (b.results ?? '')
+                : (b.measuredValues[s] ?? '');
             const trimmed = raw.trim();
             if (trimmed !== '' && Number.isFinite(Number(trimmed))) {
               measuredNums.push(Number(trimmed));

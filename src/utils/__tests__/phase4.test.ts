@@ -14,6 +14,7 @@ import {
   type BalloonItem,
   type RevisionCloud,
 } from '../../types';
+import { evaluateSampleStatus } from '../../components/InspectionTable';
 import { parseProjectJson, serializeProjectJson } from '../../state/persistence';
 import { mergeCmmRowsIntoBalloons, parseCmmResultsCsv } from '../cmmImport';
 import {
@@ -21,7 +22,12 @@ import {
   computePointLeaderSegment,
 } from '../coordinateMath';
 import { parseDimensionCallout } from '../dimensionParser';
-import { exportBalloonedPdfBytes, exportSingleSheetPdfBytes } from '../exportPdf';
+import { generateShopSheetWorkbook } from '../exportExcel';
+import {
+  exportBalloonedPdfBytes,
+  exportSingleSheetPdfBytes,
+  toWinAnsiSafeText,
+} from '../exportPdf';
 import { resolveLocalOcrPaths } from '../ocrEngine';
 import {
   applyTitleBlockToFairData,
@@ -282,7 +288,7 @@ describe('Phase 4 — Feature 6: Expanded Dimension Parser (Comma Decimals, Cham
     expect(wordBasic.min).toBe('');
   });
 
-  it('parses prefix and suffix unilateral MAX/MIN callouts', () => {
+  it('parses prefix and suffix unilateral MAX/MIN callouts and preserves Radius/Diameter types', () => {
     const maxRes = parseDimensionCallout('MAX .030', DEFAULT_TOLERANCES);
     expect(maxRes.min).toBe('0');
     expect(maxRes.max).toBe('.030');
@@ -290,5 +296,95 @@ describe('Phase 4 — Feature 6: Expanded Dimension Parser (Comma Decimals, Cham
     const minRes = parseDimensionCallout('.015 MIN', DEFAULT_TOLERANCES);
     expect(minRes.min).toBe('.015');
     expect(minRes.max).toBe('');
+
+    const maxRad = parseDimensionCallout('MAX R.030', DEFAULT_TOLERANCES);
+    expect(maxRad.featureType).toBe('Radius');
+    expect(maxRad.min).toBe('0');
+    expect(maxRad.max).toBe('.030');
+
+    const minDia = parseDimensionCallout('MIN Ø.500', DEFAULT_TOLERANCES);
+    expect(minDia.featureType).toBe('Diameter');
+    expect(minDia.min).toBe('.500');
   });
 });
+
+describe('Post-Phase 4 Audit Hardening Regressions', () => {
+  it('sanitizes non-WinAnsi Unicode labels in balloon charNo and revision clouds during PDF export', async () => {
+    expect(toWinAnsiSafeText('Δ REV C ✓ • Ø.500')).toBe('D REV C  - Ø.500');
+
+    const src = await PDFDocument.create();
+    src.addPage([792, 612]);
+    const baseBytes = await src.save();
+
+    const unicodeBalloon = makeBalloon({ id: 'b-uni', charNo: '1Δ✓' });
+    const unicodeCloud: RevisionCloud = {
+      id: 'cloud-uni',
+      page: 1,
+      rect: { x: 0.2, y: 0.2, w: 0.3, h: 0.2 },
+      label: 'Δ REV C ⌖ ✓',
+      color: '#DC2626',
+    };
+
+    const stamped = await exportBalloonedPdfBytes(
+      baseBytes,
+      [unicodeBalloon],
+      DEFAULT_BALLOON_STYLE,
+      [unicodeCloud]
+    );
+    expect(stamped.byteLength).toBeGreaterThan(baseBytes.byteLength);
+  });
+
+  it('rejects steel/material codes like C1045 as Chamfer while keeping valid C-chamfers', () => {
+    const alloy = parseDimensionCallout('C1045', DEFAULT_TOLERANCES);
+    expect(alloy.featureType).not.toBe('Chamfer');
+
+    const chamfer = parseDimensionCallout('C2.5', { ...DEFAULT_TOLERANCES, units: 'mm' });
+    expect(chamfer.featureType).toBe('Chamfer');
+    expect(chamfer.nominal).toBe('2.5');
+  });
+
+  it('normalizes European semicolon-delimited comma decimals in CMM CSV import', () => {
+    const csv = ['Char;Actual', '1;12,51', '2;0,499'].join('\n');
+    const rows = parseCmmResultsCsv(csv);
+    expect(rows[0].measured).toEqual(['12.51']);
+    expect(rows[1].measured).toEqual(['0.499']);
+  });
+
+  it('falls back to results in evaluateSampleStatus when measuredValues[0] is empty string', () => {
+    const item = makeBalloon({
+      min: '0.498',
+      max: '0.502',
+      results: '0.505',
+      measuredValues: ['', '', ''],
+    });
+    const evalRes = evaluateSampleStatus(item, 3);
+    expect(evalRes.status).toBe('FAIL');
+    expect(evalRes.outOfTol[0]).toBe(true);
+  });
+
+  it('exports Shop Sheet Excel cleanly even when reduced to 4 total columns (no degenerate merges)', async () => {
+    const minimalTemplate = {
+      ...DEFAULT_SHOP_TEMPLATE,
+      sampleCount: 1 as const,
+      columns: DEFAULT_SHOP_TEMPLATE.columns.map((c) => ({
+        ...c,
+        visible: c.key === 'charNo' || c.key === 'min',
+      })),
+    };
+    const item = makeBalloon({
+      min: '0.498',
+      max: '0.502',
+      results: '0.501',
+      measuredValues: [''],
+    });
+    const bytes = await generateShopSheetWorkbook(
+      DEFAULT_FAIR_HEADER,
+      [item],
+      DEFAULT_TOLERANCES,
+      'minimal.pdf',
+      minimalTemplate
+    );
+    expect(bytes.byteLength).toBeGreaterThan(1000);
+  });
+});
+

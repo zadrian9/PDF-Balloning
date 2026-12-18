@@ -462,12 +462,18 @@ export function parseDimensionCallout(
   }
 
   // Chamfer callouts: "C0.5", "C 1.0 ±0.1", "CHAMFER .030 X 45°", ".030 X 45°", ".030 ±.010 X 45 DEG"
-  const chamferIsoMatch = working.match(
+  const rawChamferIsoMatch = working.match(
     new RegExp(
       `^(?:CHAMFER|CHAM\\.?)\\s+(${numPatEarly})(?:\\s*±\\s*(${numPatEarly}))?(?:\\s*[xX×]\\s*\\d+(?:\\.\\d+)?\\s*(?:°|DEG\\.?))?|^C\\s*(${numPatEarly})(?:\\s*±\\s*(${numPatEarly}))?(?:\\s|$|[^0-9A-Za-z.])`,
       'i'
     )
   );
+  // Reject shorthand "C1045" alloy/part numbers while keeping realistic C-chamfers (C0.5, C1, C2.5, C15)
+  const chamferIsoMatch =
+    rawChamferIsoMatch &&
+    (rawChamferIsoMatch[1] || (rawChamferIsoMatch[3] && Number(rawChamferIsoMatch[3]) <= 50))
+      ? rawChamferIsoMatch
+      : null;
   const chamferLegAngleMatch = working.match(
     new RegExp(
       `^(?:(?:CHAMFER|CHAM\\.?)\\s+)?(${numPatEarly})(?:\\s*±\\s*(${numPatEarly})|\\s*([+-]\\s*${numPatEarly})\\s*\\/?\\s*([+-]\\s*${numPatEarly}))?\\s*[xX×]\\s*\\d+(?:\\.\\d+)?\\s*(?:°|DEG\\.?)`,
@@ -729,11 +735,18 @@ export function parseDimensionCallout(
   );
   if (prefixUnilateralMatch) {
     const kind = prefixUnilateralMatch[1].toUpperCase();
+    const featPrefix = (prefixUnilateralMatch[2] || '').toUpperCase();
+    const unilateralType: FeatureType =
+      featPrefix.startsWith('Ø') || featPrefix.startsWith('DIA')
+        ? 'Diameter'
+        : featPrefix === 'R' || featPrefix === 'SR'
+          ? 'Radius'
+          : featureType;
     const nomStr = prefixUnilateralMatch[3];
     if (kind === 'MAX') {
       return {
         ...base,
-        featureType,
+        featureType: unilateralType,
         nominal: nomStr,
         min: '0',
         max: nomStr,
@@ -742,7 +755,7 @@ export function parseDimensionCallout(
     }
     return {
       ...base,
-      featureType,
+      featureType: unilateralType,
       nominal: nomStr,
       min: nomStr,
       units: detectedCalloutUnit,

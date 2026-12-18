@@ -140,6 +140,9 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="AS9102 FAIR Package and Shop Templates"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <input
         ref={templateFileRef}
@@ -613,6 +616,17 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
                     value={fairForm1.customerApprovedBy}
                     onChange={(e) =>
                       onChangeFairForm1({ ...fairForm1, customerApprovedBy: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>26. Customer Approval Date</label>
+                  <input
+                    type="date"
+                    value={fairForm1.customerApprovedDate}
+                    onChange={(e) =>
+                      onChangeFairForm1({ ...fairForm1, customerApprovedDate: e.target.value })
                     }
                     className={inputClass}
                   />

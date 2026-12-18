@@ -190,10 +190,14 @@ export function parseCmmResultsCsv(rawText: string): ParsedCmmRow[] {
 
     const measured: string[] = [];
     for (const mc of normalizedMeasuredCols) {
-      const rawVal = (line[mc.colIdx] ?? '').trim();
-      if (rawVal !== '') {
+      const rawCell = (line[mc.colIdx] ?? '').trim();
+      if (rawCell !== '') {
+        // Normalize European comma-decimal numeric strings (e.g., "12,51" -> "12.51")
+        const normalizedVal = /^[+-]?\d+,\d+$/.test(rawCell)
+          ? rawCell.replace(',', '.')
+          : rawCell;
         while (measured.length <= mc.sampleIdx) measured.push('');
-        measured[mc.sampleIdx] = rawVal;
+        measured[mc.sampleIdx] = normalizedVal;
       }
     }
 

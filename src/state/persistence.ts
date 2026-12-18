@@ -235,10 +235,11 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDatabase();
+    db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
       const store = tx.objectStore(STORE_SESSIONS);
       // Store an isolated copy of pdfBytes so nothing can detach it
       store.put({
@@ -249,12 +250,18 @@ export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promi
       tx.onerror = () => reject(tx.error);
     });
 
-    // Prune older records beyond MAX_RECENT_SESSIONS
-    const all = await listRecentSessions();
-    if (all.length > MAX_RECENT_SESSIONS) {
-      const toRemove = all.slice(MAX_RECENT_SESSIONS);
+    // Prune older records beyond MAX_RECENT_SESSIONS using the active DB connection
+    const allRecords = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
+      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
+      const req = tx.objectStore(STORE_SESSIONS).getAll();
+      req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    const sorted = allRecords.sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
+    if (sorted.length > MAX_RECENT_SESSIONS) {
+      const toRemove = sorted.slice(MAX_RECENT_SESSIONS);
       await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+        const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
         const store = tx.objectStore(STORE_SESSIONS);
         for (const item of toRemove) {
           store.delete(item.id);
@@ -263,23 +270,24 @@ export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promi
         tx.onerror = () => reject(tx.error);
       });
     }
-    db.close();
   } catch {
     // Gracefully degrade if private browsing blocks IndexedDB
+  } finally {
+    db?.close();
   }
 }
 
 export async function listRecentSessions(): Promise<RecentSessionSummary[]> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDatabase();
+    db = await openDatabase();
     const records = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readonly');
+      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.getAll();
       req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
       req.onerror = () => reject(req.error);
     });
-    db.close();
 
     return records
       .map((r) => ({
@@ -293,22 +301,24 @@ export async function listRecentSessions(): Promise<RecentSessionSummary[]> {
       .sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
   } catch {
     return [];
+  } finally {
+    db?.close();
   }
 }
 
 export async function loadSessionFromIndexedDb(
   id: string
 ): Promise<StoredSessionRecord | null> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDatabase();
+    db = await openDatabase();
     const record = await new Promise<StoredSessionRecord | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readonly');
+      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.get(id);
       req.onsuccess = () => resolve(req.result as StoredSessionRecord | undefined);
       req.onerror = () => reject(req.error);
     });
-    db.close();
     if (!record) return null;
     // Ensure Uint8Array after structured clone
     const bytes =
@@ -318,35 +328,41 @@ export async function loadSessionFromIndexedDb(
     return { ...record, pdfBytes: bytes };
   } catch {
     return null;
+  } finally {
+    db?.close();
   }
 }
 
 export async function deleteSessionFromIndexedDb(id: string): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDatabase();
+    db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }
 
 export async function clearAllSessionsFromIndexedDb(): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openDatabase();
+    db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }

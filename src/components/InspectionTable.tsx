@@ -74,8 +74,13 @@ export function evaluateSampleStatus(
   let anyFail = false;
 
   for (let s = 0; s < sampleCount; s++) {
+    const m0 = b.measuredValues[0];
     const raw =
-      s === 0 ? (b.measuredValues[0] ?? b.results ?? '') : (b.measuredValues[s] ?? '');
+      s === 0
+        ? m0 !== undefined && m0 !== ''
+          ? m0
+          : (b.results ?? '')
+        : (b.measuredValues[s] ?? '');
     const trimmed = raw.trim();
     if ((hasMin || hasMax) && trimmed !== '' && Number.isFinite(Number(trimmed))) {
       const val = Number(trimmed);
@@ -747,6 +752,25 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               numbered characteristics manually.
             </p>
           </div>
+        ) : filteredBalloons.length === 0 ? (
+          <div className="h-full min-h-[120px] flex flex-col items-center justify-center p-6 text-center">
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              No characteristics match the current filter
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Showing 0 of {balloons.length} characteristic{balloons.length === 1 ? '' : 's'}.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickFilter('all');
+                setSearchQuery('');
+              }}
+              className="mt-2.5 h-7 px-3 rounded text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
         ) : tableMode === 'as9102' ? (
           <table className="w-full border-collapse text-left min-w-[980px]">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
@@ -786,6 +810,8 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               {filteredBalloons.map((b) => {
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
+                const rowEval = evaluateSampleStatus(b, 1);
+                const isResultOot = rowEval.outOfTol[0] ?? false;
                 return (
                   <tr
                     key={b.id}
@@ -902,7 +928,11 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         )}
                       </div>
                     </td>
-                    <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
+                    <td
+                      className={`p-1 border-r border-slate-200/60 dark:border-slate-800/70 ${
+                        isResultOot ? 'bg-red-50/90 dark:bg-red-950/45' : ''
+                      }`}
+                    >
                       <input
                         type="text"
                         value={b.results}
@@ -916,7 +946,9 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         onChange={(e) => onUpdateField(b.id, 'results', e.target.value)}
                         placeholder="Measured / OK"
                         aria-label="Results"
-                        className={monoCellInputCls}
+                        className={`${monoCellInputCls} ${
+                          isResultOot ? 'text-red-700 dark:text-red-300 font-semibold' : ''
+                        }`}
                       />
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
@@ -1321,9 +1353,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       />
                     </td>
                     {Array.from({ length: shopSampleCount }, (_, sIdx) => {
+                      const m0 = b.measuredValues[0];
                       const val =
                         sIdx === 0
-                          ? (b.measuredValues[0] ?? b.results ?? '')
+                          ? m0 !== undefined && m0 !== ''
+                            ? m0
+                            : (b.results ?? '')
                           : (b.measuredValues[sIdx] ?? '');
                       const isOot = sampleEval.outOfTol[sIdx];
                       return (

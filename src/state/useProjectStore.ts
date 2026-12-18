@@ -85,6 +85,8 @@ export interface ToastNotice {
 interface HistorySnapshot {
   balloons: BalloonItem[];
   fairHeader: FairHeader;
+  fairForm1: FairForm1Data;
+  fairForm2: FairForm2Data;
   revisionClouds: RevisionCloud[];
 }
 
@@ -332,6 +334,8 @@ export function useProjectStore() {
     const snapshot: HistorySnapshot = {
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      fairForm1: fairForm1Ref.current,
+      fairForm2: fairForm2Ref.current,
       revisionClouds: revisionCloudsRef.current,
     };
     pastRef.current = [...pastRef.current.slice(-(MAX_UNDO_STEPS - 1)), snapshot];
@@ -351,10 +355,14 @@ export function useProjectStore() {
     futureRef.current.push({
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      fairForm1: fairForm1Ref.current,
+      fairForm2: fairForm2Ref.current,
       revisionClouds: revisionCloudsRef.current,
     });
     setBalloons(prev.balloons);
     setFairHeader(prev.fairHeader);
+    setFairForm1(prev.fairForm1);
+    setFairForm2(prev.fairForm2);
     setRevisionClouds(prev.revisionClouds);
     setSelectedIds((ids) => ids.filter((id) => prev.balloons.some((b) => b.id === id)));
     setSelectedCloudId((cid) =>
@@ -369,10 +377,14 @@ export function useProjectStore() {
     pastRef.current.push({
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      fairForm1: fairForm1Ref.current,
+      fairForm2: fairForm2Ref.current,
       revisionClouds: revisionCloudsRef.current,
     });
     setBalloons(next.balloons);
     setFairHeader(next.fairHeader);
+    setFairForm1(next.fairForm1);
+    setFairForm2(next.fairForm2);
     setRevisionClouds(next.revisionClouds);
     setSelectedIds((ids) => ids.filter((id) => next.balloons.some((b) => b.id === id)));
     setSelectedCloudId((cid) =>
@@ -708,9 +720,11 @@ export function useProjectStore() {
   // Selection helpers
   const setSelectedId = useCallback((id: string | null) => {
     setSelectedIds(id ? [id] : []);
+    if (id) setSelectedCloudId(null);
   }, []);
 
   const toggleSelectId = useCallback((id: string) => {
+    setSelectedCloudId(null);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
@@ -718,6 +732,7 @@ export function useProjectStore() {
 
   const selectBalloonAndFocusPage = useCallback(
     (id: string, additive = false) => {
+      setSelectedCloudId(null);
       if (additive) {
         toggleSelectId(id);
       } else {
@@ -767,6 +782,7 @@ export function useProjectStore() {
         };
         return [...prev, item];
       });
+      setSelectedCloudId(null);
       setSelectedIds([id]);
     },
     [currentPage, pushHistorySnapshot, shopTemplate.sampleCount, tolerances.units, zoneGrid]
@@ -811,6 +827,7 @@ export function useProjectStore() {
         };
         return [...prev, item];
       });
+      setSelectedCloudId(null);
       setSelectedIds([id]);
     },
     [currentPage, pushHistorySnapshot, shopTemplate.sampleCount, tolerances, zoneGrid]
@@ -826,7 +843,10 @@ export function useProjectStore() {
           if (!idSet.has(b.id)) return b;
           const x = clamp01(b.x + dx);
           const y = clamp01(b.y + dy);
-          const refLocation = b.box ? b.refLocation : computeDrawingZone(x, y, b.page, zoneGrid);
+          const refLocation =
+            b.box || b.leaderTarget
+              ? b.refLocation
+              : computeDrawingZone(x, y, b.page, zoneGrid);
           return { ...b, x, y, refLocation };
         })
       );
@@ -859,9 +879,10 @@ export function useProjectStore() {
         prev.map((b) => {
           const pos = updates.get(b.id);
           if (!pos) return b;
-          const refLocation = b.box
-            ? b.refLocation
-            : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
+          const refLocation =
+            b.box || b.leaderTarget
+              ? b.refLocation
+              : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
           return { ...b, x: pos.x, y: pos.y, refLocation };
         })
       );
@@ -885,9 +906,10 @@ export function useProjectStore() {
         prev.map((b) => {
           const pos = updates.get(b.id);
           if (!pos) return b;
-          const refLocation = b.box
-            ? b.refLocation
-            : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
+          const refLocation =
+            b.box || b.leaderTarget
+              ? b.refLocation
+              : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
           return { ...b, x: pos.x, y: pos.y, refLocation };
         })
       );
@@ -1073,10 +1095,11 @@ export function useProjectStore() {
       nextList.splice(insertAt, 0, subItem);
 
       setBalloons(nextList);
+      setSelectedCloudId(null);
       setSelectedIds([newId]);
       notify(`Added sub-balloon ${subItem.charNo}.`, 'info');
     },
-    [notify, numbering.subNumberStyle, pushHistorySnapshot]
+    [notify, numbering.subNumberStyle, pushHistorySnapshot, shopTemplate.sampleCount]
   );
 
   /**
@@ -1164,6 +1187,7 @@ export function useProjectStore() {
       const next = [...list];
       next.splice(idx + 1, 0, newItem);
       setBalloons(renumberPreservingGroups(next, numbering.subNumberStyle));
+      setSelectedCloudId(null);
       setSelectedIds([newId]);
     },
     [
@@ -1171,6 +1195,7 @@ export function useProjectStore() {
       numbering.freezeNumbering,
       numbering.subNumberStyle,
       pushHistorySnapshot,
+      shopTemplate.sampleCount,
       tolerances.units,
       zoneGrid,
     ]
@@ -1318,19 +1343,25 @@ export function useProjectStore() {
     (id: string, target: NormalizedPoint | undefined) => {
       pushHistorySnapshot();
       setBalloons((prev) =>
-        prev.map((b) =>
-          b.id === id
-            ? {
-                ...b,
-                leaderTarget: target
-                  ? { x: clamp01(target.x), y: clamp01(target.y) }
-                  : undefined,
-              }
-            : b
-        )
+        prev.map((b) => {
+          if (b.id !== id) return b;
+          const clampedTarget = target
+            ? { x: clamp01(target.x), y: clamp01(target.y) }
+            : undefined;
+          const refLocation = b.box
+            ? b.refLocation
+            : clampedTarget
+              ? computeDrawingZone(clampedTarget.x, clampedTarget.y, b.page, zoneGrid)
+              : computeDrawingZone(b.x, b.y, b.page, zoneGrid);
+          return {
+            ...b,
+            leaderTarget: clampedTarget,
+            refLocation,
+          };
+        })
       );
     },
-    [pushHistorySnapshot]
+    [pushHistorySnapshot, zoneGrid]
   );
 
   const addRevisionCloud = useCallback(

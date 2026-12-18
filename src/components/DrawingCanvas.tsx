@@ -1539,9 +1539,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                     return (
                       <g
                         key={cloud.id}
-                        className="cursor-pointer"
+                        className={tool === 'select' ? 'cursor-pointer' : 'pointer-events-none'}
+                        pointerEvents={tool === 'select' ? 'auto' : 'none'}
                         onPointerDown={(e) => {
-                          if (e.button !== 0 || isSpaceDown) return;
+                          if (tool !== 'select' || e.button !== 0 || isSpaceDown) return;
                           e.stopPropagation();
                           onSelectSingle(null);
                           onSelectCloud(cloud.id);
@@ -1557,8 +1558,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                         />
                         {cloud.label.trim() && (
                           <text
-                            x={rx + rw + 4}
+                            x={rx + rw}
                             y={Math.max(12, ry - 4)}
+                            textAnchor="end"
                             fill={isCloudSel ? '#2563EB' : strokeColor}
                             fontSize={Math.max(10, 11 * zoom)}
                             fontWeight={700}
