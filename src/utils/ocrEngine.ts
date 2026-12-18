@@ -41,7 +41,10 @@ async function getOcrWorker(): Promise<Worker> {
           '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-/±°Ø∅⌀()[]×,: ',
       });
       return worker;
-    })();
+    })().catch((err) => {
+      workerPromise = null;
+      throw err;
+    });
   }
   return workerPromise;
 }
@@ -87,7 +90,8 @@ function prepareOcrCanvas(
   const sw = Math.max(2, Math.min(sourceCanvas.width - sx, Math.ceil(box.w * sourceCanvas.width)));
   const sh = Math.max(2, Math.min(sourceCanvas.height - sy, Math.ceil(box.h * sourceCanvas.height)));
 
-  const upscale = 2.5;
+  // Keep full 2.5x upscaling for normal callouts while capping huge accidental crops to avoid OOM
+  const upscale = Math.min(2.5, 2400 / Math.max(1, sw, sh));
   const pad = 20;
   const scaledW = Math.max(4, Math.round(sw * upscale));
   const scaledH = Math.max(4, Math.round(sh * upscale));
@@ -209,9 +213,14 @@ export async function recognizeCanvasRegion(
 }
 
 export async function terminateOcrWorker(): Promise<void> {
-  if (workerPromise) {
-    const w = await workerPromise;
-    await w.terminate();
-    workerPromise = null;
+  const pending = workerPromise;
+  workerPromise = null;
+  if (pending) {
+    try {
+      const w = await pending;
+      await w.terminate();
+    } catch {
+      // Ignore termination errors on already-failed workers
+    }
   }
 }

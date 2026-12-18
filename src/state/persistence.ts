@@ -76,52 +76,82 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
     throw new Error('Invalid project file: missing balloons array.');
   }
 
-  const normalizedBalloons: BalloonItem[] = obj.balloons.map((item, idx) => ({
-    id: typeof item.id === 'string' && item.id ? item.id : `b-${Date.now()}-${idx}`,
-    charNo: typeof item.charNo === 'string' ? item.charNo : String(idx + 1),
-    groupId: typeof item.groupId === 'string' ? item.groupId : undefined,
-    page: typeof item.page === 'number' && item.page >= 1 ? Math.floor(item.page) : 1,
-    x: typeof item.x === 'number' ? item.x : 0.5,
-    y: typeof item.y === 'number' ? item.y : 0.5,
-    box:
-      item.box &&
-      typeof item.box.x === 'number' &&
-      typeof item.box.y === 'number' &&
-      typeof item.box.w === 'number' &&
-      typeof item.box.h === 'number'
-        ? item.box
-        : undefined,
-    leaderTarget:
-      item.leaderTarget &&
-      typeof item.leaderTarget.x === 'number' &&
-      typeof item.leaderTarget.y === 'number'
-        ? { x: item.leaderTarget.x, y: item.leaderTarget.y }
-        : undefined,
-    source: item.source ?? 'manual',
-    deltaStatus:
-      item.deltaStatus === 'Added' ||
-      item.deltaStatus === 'Modified' ||
-      item.deltaStatus === 'Deleted'
-        ? item.deltaStatus
-        : '',
-    refLocation: typeof item.refLocation === 'string' ? item.refLocation : '',
-    designator: item.designator ?? '',
-    requirement: typeof item.requirement === 'string' ? item.requirement : '',
-    results: typeof item.results === 'string' ? item.results : '',
-    tooling: typeof item.tooling === 'string' ? item.tooling : '',
-    ncrNumber: typeof item.ncrNumber === 'string' ? item.ncrNumber : '',
-    comments: typeof item.comments === 'string' ? item.comments : '',
-    qty: typeof item.qty === 'string' ? item.qty : '1',
-    featureType: item.featureType ?? 'Note',
-    nominal: typeof item.nominal === 'string' ? item.nominal : '',
-    tolPlus: typeof item.tolPlus === 'string' ? item.tolPlus : '',
-    tolMinus: typeof item.tolMinus === 'string' ? item.tolMinus : '',
-    min: typeof item.min === 'string' ? item.min : '',
-    max: typeof item.max === 'string' ? item.max : '',
-    units: item.units ?? '',
-    inspectionMethod: typeof item.inspectionMethod === 'string' ? item.inspectionMethod : '',
-    measuredValues: Array.isArray(item.measuredValues) ? item.measuredValues.map(String) : [],
-  }));
+  const clampNorm = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+  const safeHex = (v: unknown, fallback: string): string =>
+    typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim()) ? v.trim() : fallback;
+
+  const normalizedBalloons: BalloonItem[] = obj.balloons
+    .filter((item): item is BalloonItem => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `b-${Date.now()}-${idx}`,
+      charNo: typeof item.charNo === 'string' ? item.charNo : String(idx + 1),
+      groupId: typeof item.groupId === 'string' ? item.groupId : undefined,
+      page:
+        typeof item.page === 'number' && Number.isFinite(item.page) && item.page >= 1
+          ? Math.floor(item.page)
+          : 1,
+      x: clampNorm(item.x, 0.5),
+      y: clampNorm(item.y, 0.5),
+      box:
+        item.box &&
+        typeof item.box.x === 'number' &&
+        Number.isFinite(item.box.x) &&
+        typeof item.box.y === 'number' &&
+        Number.isFinite(item.box.y) &&
+        typeof item.box.w === 'number' &&
+        Number.isFinite(item.box.w) &&
+        typeof item.box.h === 'number' &&
+        Number.isFinite(item.box.h)
+          ? {
+              x: clampNorm(item.box.x, 0),
+              y: clampNorm(item.box.y, 0),
+              w: clampNorm(item.box.w, 0.05),
+              h: clampNorm(item.box.h, 0.03),
+            }
+          : undefined,
+      leaderTarget:
+        item.leaderTarget &&
+        typeof item.leaderTarget.x === 'number' &&
+        Number.isFinite(item.leaderTarget.x) &&
+        typeof item.leaderTarget.y === 'number' &&
+        Number.isFinite(item.leaderTarget.y)
+          ? { x: clampNorm(item.leaderTarget.x, 0.5), y: clampNorm(item.leaderTarget.y, 0.5) }
+          : undefined,
+      source: item.source ?? 'manual',
+      deltaStatus:
+        item.deltaStatus === 'Added' ||
+        item.deltaStatus === 'Modified' ||
+        item.deltaStatus === 'Deleted'
+          ? item.deltaStatus
+          : '',
+      refLocation: typeof item.refLocation === 'string' ? item.refLocation : '',
+      designator: item.designator ?? '',
+      requirement: typeof item.requirement === 'string' ? item.requirement : '',
+      results: typeof item.results === 'string' ? item.results : '',
+      tooling: typeof item.tooling === 'string' ? item.tooling : '',
+      ncrNumber: typeof item.ncrNumber === 'string' ? item.ncrNumber : '',
+      comments: typeof item.comments === 'string' ? item.comments : '',
+      qty: typeof item.qty === 'string' ? item.qty : '1',
+      featureType: item.featureType ?? 'Note',
+      nominal: typeof item.nominal === 'string' ? item.nominal : '',
+      tolPlus: typeof item.tolPlus === 'string' ? item.tolPlus : '',
+      tolMinus: typeof item.tolMinus === 'string' ? item.tolMinus : '',
+      min: typeof item.min === 'string' ? item.min : '',
+      max: typeof item.max === 'string' ? item.max : '',
+      units: item.units ?? '',
+      inspectionMethod: typeof item.inspectionMethod === 'string' ? item.inspectionMethod : '',
+      measuredValues: Array.isArray(item.measuredValues) ? item.measuredValues.map(String) : [],
+    }));
+
+  const rawStyle: Partial<BalloonStyle> = obj.balloonStyle ?? {};
+  const sanitizedStyle: BalloonStyle = {
+    ...DEFAULT_BALLOON_STYLE,
+    ...rawStyle,
+    strokeColor: safeHex(rawStyle.strokeColor, DEFAULT_BALLOON_STYLE.strokeColor),
+    fillColor: safeHex(rawStyle.fillColor, DEFAULT_BALLOON_STYLE.fillColor),
+    textColor: safeHex(rawStyle.textColor, DEFAULT_BALLOON_STYLE.textColor),
+  };
 
   return {
     version: 1,
@@ -165,7 +195,7 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
         ...(obj.zoneGrid?.margins ?? {}),
       },
     },
-    balloonStyle: { ...DEFAULT_BALLOON_STYLE, ...(obj.balloonStyle ?? {}) },
+    balloonStyle: sanitizedStyle,
     numbering: { ...DEFAULT_NUMBERING_CONFIG, ...(obj.numbering ?? {}) },
     balloons: normalizedBalloons,
     revisionClouds: Array.isArray(obj.revisionClouds)
@@ -173,18 +203,31 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
           .filter(
             (c) =>
               c &&
+              typeof c === 'object' &&
               c.rect &&
               typeof c.rect.x === 'number' &&
+              Number.isFinite(c.rect.x) &&
               typeof c.rect.y === 'number' &&
+              Number.isFinite(c.rect.y) &&
               typeof c.rect.w === 'number' &&
-              typeof c.rect.h === 'number'
+              Number.isFinite(c.rect.w) &&
+              typeof c.rect.h === 'number' &&
+              Number.isFinite(c.rect.h)
           )
           .map((c, i) => ({
             id: typeof c.id === 'string' && c.id ? c.id : `cloud-${Date.now()}-${i}`,
-            page: typeof c.page === 'number' && c.page >= 1 ? Math.floor(c.page) : 1,
-            rect: c.rect,
+            page:
+              typeof c.page === 'number' && Number.isFinite(c.page) && c.page >= 1
+                ? Math.floor(c.page)
+                : 1,
+            rect: {
+              x: clampNorm(c.rect.x, 0),
+              y: clampNorm(c.rect.y, 0),
+              w: clampNorm(c.rect.w, 0.1),
+              h: clampNorm(c.rect.h, 0.1),
+            },
             label: typeof c.label === 'string' ? c.label : '',
-            color: typeof c.color === 'string' && c.color ? c.color : '#D97706',
+            color: safeHex(c.color, '#DC2626'),
           }))
       : [],
   };

@@ -42,6 +42,9 @@ export const PWAInstallButton: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-label="Install PrintBalloon on iOS"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setShowIOSGuide(false);
+            }}
           >
             <div className="w-full max-w-sm rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 p-5 shadow-xl">
               <div className="flex items-center justify-between">

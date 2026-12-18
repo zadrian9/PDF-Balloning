@@ -1058,7 +1058,13 @@ export function parseShopTemplateJson(rawText: string): ShopTemplateConfig {
 }
 
 function escapeCsvCell(value: string): string {
-  const s = value ?? '';
+  let s = value ?? '';
+  // Guard against spreadsheet formula injection while preserving signed numeric tolerances (+0.005, -.002)
+  const trimmed = s.trim();
+  const isSignedNumber = /^[+-](?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed);
+  if (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !isSignedNumber)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -1118,7 +1124,7 @@ export function generateInspectionCsv(
       b.min,
       b.max,
       b.units,
-      b.results,
+      b.results || b.measuredValues[0] || '',
       b.tooling,
       b.ncrNumber,
       b.comments,

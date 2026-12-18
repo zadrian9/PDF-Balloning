@@ -22,13 +22,14 @@ import {
   computePointLeaderSegment,
 } from '../coordinateMath';
 import { parseDimensionCallout } from '../dimensionParser';
-import { generateShopSheetWorkbook } from '../exportExcel';
+import { generateInspectionCsv, generateShopSheetWorkbook } from '../exportExcel';
 import {
   exportBalloonedPdfBytes,
   exportSingleSheetPdfBytes,
   toWinAnsiSafeText,
 } from '../exportPdf';
 import { resolveLocalOcrPaths } from '../ocrEngine';
+import { parseStylePresetsJson } from '../stylePresets';
 import {
   applyTitleBlockToFairData,
   extractTitleBlockMetadata,
@@ -385,6 +386,55 @@ describe('Post-Phase 4 Audit Hardening Regressions', () => {
       minimalTemplate
     );
     expect(bytes.byteLength).toBeGreaterThan(1000);
+  });
+
+  it('neutralizes CSV spreadsheet formula payloads while preserving signed numeric tolerances and Results fallback', () => {
+    const item = makeBalloon({
+      tolPlus: '+0.005',
+      tolMinus: '-.002',
+      comments: '=CMD|\' /C calc\'!A0',
+      tooling: '+SUM(A1:A2)',
+      results: '',
+      measuredValues: ['0.501', '', ''],
+    });
+    const csv = generateInspectionCsv(DEFAULT_FAIR_HEADER, [item]);
+    // Signed numeric tolerances remain clean unprefixed values
+    expect(csv).toContain(',+0.005,-.002,');
+    // Formula payloads are safely prefixed with an apostrophe
+    expect(csv).toContain("'=CMD|' /C calc'!A0");
+    expect(csv).toContain("'+SUM(A1:A2)");
+    // Results falls back to measuredValues[0]
+    expect(csv).toContain(',0.501,');
+  });
+
+  it('sanitizes malformed .balloon.json entries, out-of-range coords, and invalid hex colors', () => {
+    const raw = JSON.stringify({
+      version: 1,
+      balloons: [
+        null,
+        { id: 'b-ok', charNo: '1', page: -2, x: 99, y: -5, requirement: 'Ø.500' },
+      ],
+      balloonStyle: { strokeColor: 'javascript:alert(1)', fillColor: '#123456' },
+      revisionClouds: [
+        { id: 'c1', page: 1, rect: { x: -1, y: 2, w: 0.2, h: 0.2 }, color: 'not-hex', label: 'REV' },
+      ],
+    });
+    const parsed = parseProjectJson(raw);
+    expect(parsed.balloons).toHaveLength(1);
+    expect(parsed.balloons[0].page).toBe(1);
+    expect(parsed.balloons[0].x).toBe(1);
+    expect(parsed.balloons[0].y).toBe(0);
+    expect(parsed.balloonStyle.strokeColor).toBe(DEFAULT_BALLOON_STYLE.strokeColor);
+    expect(parsed.balloonStyle.fillColor).toBe('#123456');
+    expect(parsed.revisionClouds?.[0].color).toBe('#DC2626');
+    expect(parsed.revisionClouds?.[0].rect.x).toBe(0);
+    expect(parsed.revisionClouds?.[0].rect.y).toBe(1);
+
+    const presets = parseStylePresetsJson(
+      JSON.stringify([{ name: 'Test', style: { strokeColor: 'bad', fillColor: '#FFFFFF' } }])
+    );
+    expect(presets[0].style.strokeColor).toBe(DEFAULT_BALLOON_STYLE.strokeColor);
+    expect(presets[0].style.fillColor).toBe('#FFFFFF');
   });
 });
 

@@ -61,11 +61,17 @@ const ThumbnailTile: React.FC<ThumbnailTileProps> = ({
 
   useEffect(() => {
     if (!visible || !canvasRef.current) return;
+    const canvasEl = canvasRef.current;
     const token: { cancelled: boolean; cancel?: () => void } = { cancelled: false };
     setRendered(false);
-    renderPdfPageToCanvas(pdfDoc, pageNumber, 0.2, canvasRef.current, token)
+    renderPdfPageToCanvas(pdfDoc, pageNumber, 0.2, canvasEl, token)
       .then((m) => {
-        if (!token.cancelled && m) setRendered(true);
+        if (!token.cancelled && m) {
+          // Allow CSS max-w-full/max-h-full to fit the sheet proportionally regardless of page size
+          canvasEl.style.width = '';
+          canvasEl.style.height = '';
+          setRendered(true);
+        }
       })
       .catch(() => {
         // Ignore thumbnail cancel/render errors
@@ -90,7 +96,7 @@ const ThumbnailTile: React.FC<ThumbnailTileProps> = ({
       <div className="relative w-full aspect-[4/3] bg-slate-100 dark:bg-slate-950 rounded-xs overflow-hidden flex items-center justify-center border border-slate-200/70 dark:border-slate-800">
         <canvas
           ref={canvasRef}
-          className={`max-w-full max-h-full object-contain transition-opacity ${
+          className={`w-auto h-auto max-w-full max-h-full object-contain transition-opacity ${
             rendered ? 'opacity-100' : 'opacity-0'
           }`}
         />

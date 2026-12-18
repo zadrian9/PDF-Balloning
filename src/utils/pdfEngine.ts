@@ -80,29 +80,44 @@ export async function wrapImageFileAsPdf(file: File): Promise<Uint8Array> {
   const mime = file.type.toLowerCase();
   const rawBytes = new Uint8Array(await file.arrayBuffer());
 
+  const rasterizeToPngBytes = async (): Promise<Uint8Array> => {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = bitmap.width;
+      offscreen.height = bitmap.height;
+      const ctx = offscreen.getContext('2d');
+      if (!ctx) throw new Error('Unable to initialize canvas for raster conversion.');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+      ctx.drawImage(bitmap, 0, 0);
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        offscreen.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('Failed to encode raster image as PNG.'));
+        }, 'image/png');
+      });
+      return new Uint8Array(await pngBlob.arrayBuffer());
+    } finally {
+      bitmap.close();
+    }
+  };
+
   let embeddedImage;
   if (mime === 'image/png') {
-    embeddedImage = await pdfDoc.embedPng(rawBytes);
+    try {
+      embeddedImage = await pdfDoc.embedPng(rawBytes);
+    } catch {
+      embeddedImage = await pdfDoc.embedPng(await rasterizeToPngBytes());
+    }
   } else if (mime === 'image/jpeg' || mime === 'image/jpg') {
-    embeddedImage = await pdfDoc.embedJpg(rawBytes);
+    try {
+      embeddedImage = await pdfDoc.embedJpg(rawBytes);
+    } catch {
+      embeddedImage = await pdfDoc.embedPng(await rasterizeToPngBytes());
+    }
   } else {
-    // Convert WebP / BMP / GIF / TIFF-compatible browser images to PNG via canvas
-    const bitmap = await createImageBitmap(file);
-    const offscreen = document.createElement('canvas');
-    offscreen.width = bitmap.width;
-    offscreen.height = bitmap.height;
-    const ctx = offscreen.getContext('2d');
-    if (!ctx) throw new Error('Unable to initialize canvas for raster conversion.');
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      offscreen.toBlob((blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error('Failed to encode raster image as PNG.'));
-      }, 'image/png');
-    });
-    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-    embeddedImage = await pdfDoc.embedPng(pngBytes);
+    embeddedImage = await pdfDoc.embedPng(await rasterizeToPngBytes());
   }
 
   // Scale to reasonable PDF points (assume ~150 DPI for typical scans, keeping aspect ratio)

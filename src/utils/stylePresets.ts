@@ -85,6 +85,12 @@ export const BUILT_IN_BALLOON_PRESETS: BalloonStylePreset[] = [
   },
 ];
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeHexColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value.trim()) ? value.trim() : fallback;
+}
+
 function sanitizeStyle(raw: unknown): BalloonStyle {
   const s = (raw && typeof raw === 'object' ? raw : {}) as Partial<BalloonStyle>;
   return {
@@ -92,9 +98,9 @@ function sanitizeStyle(raw: unknown): BalloonStyle {
       s.shape === 'circle' || s.shape === 'hexagon' || s.shape === 'square' || s.shape === 'flag'
         ? s.shape
         : DEFAULT_BALLOON_STYLE.shape,
-    strokeColor: typeof s.strokeColor === 'string' ? s.strokeColor : DEFAULT_BALLOON_STYLE.strokeColor,
-    fillColor: typeof s.fillColor === 'string' ? s.fillColor : DEFAULT_BALLOON_STYLE.fillColor,
-    textColor: typeof s.textColor === 'string' ? s.textColor : DEFAULT_BALLOON_STYLE.textColor,
+    strokeColor: sanitizeHexColor(s.strokeColor, DEFAULT_BALLOON_STYLE.strokeColor),
+    fillColor: sanitizeHexColor(s.fillColor, DEFAULT_BALLOON_STYLE.fillColor),
+    textColor: sanitizeHexColor(s.textColor, DEFAULT_BALLOON_STYLE.textColor),
     fillOpacity:
       typeof s.fillOpacity === 'number' && s.fillOpacity >= 0.1 && s.fillOpacity <= 1
         ? s.fillOpacity

@@ -545,15 +545,16 @@ export function useProjectStore() {
           const project = parseProjectJson(text);
           pushHistorySnapshot();
           setFairHeader(project.fairHeader);
-          if (project.fairForm1) setFairForm1(project.fairForm1);
-          if (project.fairForm2) setFairForm2(project.fairForm2);
-          if (project.shopTemplate) setShopTemplate(project.shopTemplate);
+          setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(project.fairForm1 ?? {}) });
+          setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(project.fairForm2 ?? {}) });
+          setShopTemplate({ ...DEFAULT_SHOP_TEMPLATE, ...(project.shopTemplate ?? {}) });
           setTolerances(project.tolerances);
           setZoneGrid(project.zoneGrid);
           setBalloonStyle(project.balloonStyle);
-          if (project.numbering) setNumbering(project.numbering);
+          setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
           setBalloons(project.balloons);
           setRevisionClouds(project.revisionClouds ?? []);
+          setAutoCandidates([]);
           setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
           setSelectedCloudId(null);
           notify(
@@ -695,15 +696,16 @@ export function useProjectStore() {
         const project = parseProjectJson(text);
         pushHistorySnapshot();
         setFairHeader(project.fairHeader);
-        if (project.fairForm1) setFairForm1(project.fairForm1);
-        if (project.fairForm2) setFairForm2(project.fairForm2);
-        if (project.shopTemplate) setShopTemplate(project.shopTemplate);
+        setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(project.fairForm1 ?? {}) });
+        setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(project.fairForm2 ?? {}) });
+        setShopTemplate({ ...DEFAULT_SHOP_TEMPLATE, ...(project.shopTemplate ?? {}) });
         setTolerances(project.tolerances);
         setZoneGrid(project.zoneGrid);
         setBalloonStyle(project.balloonStyle);
-        if (project.numbering) setNumbering(project.numbering);
+        setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
         setBalloons(project.balloons);
         setRevisionClouds(project.revisionClouds ?? []);
+        setAutoCandidates([]);
         setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
         setSelectedCloudId(null);
         notify(
@@ -1528,6 +1530,7 @@ export function useProjectStore() {
       });
 
       setBalloons((prev) => [...prev, ...newItems]);
+      setSelectedCloudId(null);
       setSelectedIds(createdIds);
       setAutoCandidates([]);
       notify(

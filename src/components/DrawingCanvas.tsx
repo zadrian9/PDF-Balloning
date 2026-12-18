@@ -313,20 +313,27 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       [pageCandidates]
     );
 
-    // Track Spacebar for CAD-style pan + Escape to cancel in-flight drags
+    // Track Spacebar for CAD-style pan + Escape/blur to cancel in-flight drags & pans
     useEffect(() => {
+      const cancelTransientInteractions = () => {
+        panStateRef.current = null;
+        setIsPanning(false);
+        setDraftBoxStart(null);
+        setDraftBoxEnd(null);
+        setMarqueeStart(null);
+        setMarqueeEnd(null);
+        setDragBalloonIds(null);
+        dragOriginRef.current = null;
+        setDragDelta({ dx: 0, dy: 0 });
+        setResizeState(null);
+        setDragLeaderState(null);
+      };
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.code === 'Space' && !isTypingTarget(e.target)) {
           e.preventDefault();
           setIsSpaceDown(true);
         } else if (e.key === 'Escape') {
-          setDraftBoxStart(null);
-          setDraftBoxEnd(null);
-          setMarqueeStart(null);
-          setMarqueeEnd(null);
-          setDragBalloonIds(null);
-          setResizeState(null);
-          setDragLeaderState(null);
+          cancelTransientInteractions();
         }
       };
       const onKeyUp = (e: KeyboardEvent) => {
@@ -334,7 +341,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           setIsSpaceDown(false);
         }
       };
-      const onBlur = () => setIsSpaceDown(false);
+      const onBlur = () => {
+        setIsSpaceDown(false);
+        cancelTransientInteractions();
+      };
 
       window.addEventListener('keydown', onKeyDown);
       window.addEventListener('keyup', onKeyUp);
@@ -744,7 +754,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       e: React.PointerEvent<SVGGElement>,
       balloon: BalloonItem
     ) => {
-      if (e.button !== 0 || isSpaceDown) return;
+      if (tool !== 'select' || e.button !== 0 || isSpaceDown) return;
       e.stopPropagation();
       onSelectCloud(null);
 
@@ -759,15 +769,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         onSelectSingle(balloon.id);
       }
 
-      if (tool === 'select') {
-        const pt = clientToNormalized(e.clientX, e.clientY);
-        if (!pt) return;
-        const svg = e.currentTarget.ownerSVGElement;
-        if (svg) svg.setPointerCapture(e.pointerId);
-        dragOriginRef.current = pt;
-        setDragBalloonIds(idsToDrag);
-        setDragDelta({ dx: 0, dy: 0 });
-      }
+      const pt = clientToNormalized(e.clientX, e.clientY);
+      if (!pt) return;
+      const svg = e.currentTarget.ownerSVGElement;
+      if (svg) svg.setPointerCapture(e.pointerId);
+      dragOriginRef.current = pt;
+      setDragBalloonIds(idsToDrag);
+      setDragDelta({ dx: 0, dy: 0 });
     };
 
     const handleLeaderTipDown = (
@@ -963,6 +971,23 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
     };
 
+    const handleStagePointerCancel = (e: React.PointerEvent<SVGSVGElement>) => {
+      setDragLeaderState(null);
+      setResizeState(null);
+      setDragBalloonIds(null);
+      dragOriginRef.current = null;
+      setDragDelta({ dx: 0, dy: 0 });
+      setMarqueeStart(null);
+      setMarqueeEnd(null);
+      setDraftBoxStart(null);
+      setDraftBoxEnd(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    };
+
     const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
       e.preventDefault();
       setIsDragOver(false);
@@ -1003,6 +1028,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         onPointerDown={handleContainerPointerDown}
         onPointerMove={handleContainerPointerMove}
         onPointerUp={handleContainerPointerUp}
+        onPointerCancel={handleContainerPointerUp}
         onAuxClick={(e) => {
           if (e.button === 1) e.preventDefault();
         }}
@@ -1523,6 +1549,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                   onPointerDown={handleStagePointerDown}
                   onPointerMove={handleStagePointerMove}
                   onPointerUp={handleStagePointerUp}
+                  onPointerCancel={handleStagePointerCancel}
                   onPointerLeave={() => setCursorZone('')}
                 >
                   {/* Scalloped Revision Cloud Markups */}
@@ -1653,7 +1680,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                       Boolean(boxPx);
 
                     const showLeaderHandle =
-                      isSelected && selectedOnPage.length === 1 && Boolean(manualTargetPx);
+                      tool === 'select' &&
+                      isSelected &&
+                      selectedOnPage.length === 1 &&
+                      Boolean(manualTargetPx);
 
                     const deltaColor = getDeltaColor(b.deltaStatus);
                     const effStroke = deltaColor ?? balloonStyle.strokeColor;
@@ -1747,11 +1777,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
                         {/* Draggable Balloon Shape */}
                         <g
+                          pointerEvents={tool === 'select' ? 'auto' : 'none'}
                           onPointerDown={(e) => handleBalloonPointerDown(e, b)}
                           className={
                             tool === 'select'
                               ? 'cursor-grab active:cursor-grabbing'
-                              : 'cursor-pointer'
+                              : 'pointer-events-none'
                           }
                         >
                           {isSelected && (
@@ -1822,6 +1853,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                         key={cand.id}
                         className="cursor-pointer"
                         onPointerDown={(e) => {
+                          if (e.button !== 0 || isSpaceDown) return;
                           e.stopPropagation();
                           onToggleAutoCandidate(cand.id);
                         }}
