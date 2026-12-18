@@ -15,6 +15,7 @@ import {
   type NumberingConfig,
   type ProjectFileV1,
   type RecentSessionSummary,
+  type RevisionCloud,
   type ShopTemplateConfig,
   type StoredSessionRecord,
   type ToleranceDefaults,
@@ -38,6 +39,7 @@ export function serializeProjectJson(params: {
   balloonStyle: BalloonStyle;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
+  revisionClouds?: RevisionCloud[];
 }): string {
   const payload: ProjectFileV1 = {
     version: 1,
@@ -52,6 +54,7 @@ export function serializeProjectJson(params: {
     balloonStyle: params.balloonStyle,
     numbering: params.numbering ?? DEFAULT_NUMBERING_CONFIG,
     balloons: params.balloons,
+    revisionClouds: params.revisionClouds ?? [],
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -87,6 +90,12 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
       typeof item.box.w === 'number' &&
       typeof item.box.h === 'number'
         ? item.box
+        : undefined,
+    leaderTarget:
+      item.leaderTarget &&
+      typeof item.leaderTarget.x === 'number' &&
+      typeof item.leaderTarget.y === 'number'
+        ? { x: item.leaderTarget.x, y: item.leaderTarget.y }
         : undefined,
     source: item.source ?? 'manual',
     deltaStatus:
@@ -159,6 +168,25 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
     balloonStyle: { ...DEFAULT_BALLOON_STYLE, ...(obj.balloonStyle ?? {}) },
     numbering: { ...DEFAULT_NUMBERING_CONFIG, ...(obj.numbering ?? {}) },
     balloons: normalizedBalloons,
+    revisionClouds: Array.isArray(obj.revisionClouds)
+      ? obj.revisionClouds
+          .filter(
+            (c) =>
+              c &&
+              c.rect &&
+              typeof c.rect.x === 'number' &&
+              typeof c.rect.y === 'number' &&
+              typeof c.rect.w === 'number' &&
+              typeof c.rect.h === 'number'
+          )
+          .map((c, i) => ({
+            id: typeof c.id === 'string' && c.id ? c.id : `cloud-${Date.now()}-${i}`,
+            page: typeof c.page === 'number' && c.page >= 1 ? Math.floor(c.page) : 1,
+            rect: c.rect,
+            label: typeof c.label === 'string' ? c.label : '',
+            color: typeof c.color === 'string' && c.color ? c.color : '#D97706',
+          }))
+      : [],
   };
 }
 
@@ -173,6 +201,7 @@ export function downloadProjectJson(params: {
   balloonStyle: BalloonStyle;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
+  revisionClouds?: RevisionCloud[];
 }): void {
   const json = serializeProjectJson(params);
   const baseName = (params.fairHeader.partNumber || params.fileName || 'inspection')

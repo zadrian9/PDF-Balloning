@@ -1,8 +1,10 @@
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
-import type { BalloonItem, BalloonStyle } from '../types';
+import type { BalloonItem, BalloonStyle, RevisionCloud } from '../types';
 import {
+  buildRevisionCloudPath,
   computeArrowheadWings,
   computeLeaderSegment,
+  computePointLeaderSegment,
   getBalloonShapeVertices,
   normalizeRotation,
   normalizedRectToPdfRect,
@@ -86,13 +88,15 @@ function buildClosedSvgPath(points: Array<{ x: number; y: number }>): string {
 
 /**
  * Stamps true vector balloons (circle, hexagon, square, or flag), upright
- * centered numerals, perimeter-anchored leader lines (with optional vector
- * arrowheads), and optional capture boxes directly onto untouched PDF bytes.
+ * centered numerals, perimeter-anchored or manual leader lines (with optional
+ * vector arrowheads), optional capture boxes, and scalloped revision clouds
+ * directly onto untouched PDF bytes.
  */
 export async function exportBalloonedPdfBytes(
   originalPdfBytes: Uint8Array,
   balloons: BalloonItem[],
-  style: BalloonStyle
+  style: BalloonStyle,
+  revisionClouds: RevisionCloud[] = []
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(originalPdfBytes.slice());
   const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -179,6 +183,39 @@ export async function exportBalloonedPdfBytes(
           }
         }
       }
+    } else if (item.leaderTarget && style.leaderStyle !== 'none') {
+      const targetPdf = normalizedToPdfPoint(
+        item.leaderTarget.x,
+        item.leaderTarget.y,
+        pageW,
+        pageH,
+        rot
+      );
+      const segment = computePointLeaderSegment(center, radiusPt, targetPdf);
+      if (segment) {
+        page.drawLine({
+          start: { x: segment.x1, y: segment.y1 },
+          end: { x: segment.x2, y: segment.y2 },
+          thickness: 1.15,
+          color: strokeColor,
+          opacity: 0.92,
+        });
+
+        if (style.leaderStyle === 'arrow') {
+          const [w1, w2] = computeArrowheadWings(segment, 7.5, 3.2);
+          const arrowPath = buildClosedSvgPath([
+            { x: 0, y: 0 },
+            { x: w1.x - segment.x2, y: -(w1.y - segment.y2) },
+            { x: w2.x - segment.x2, y: -(w2.y - segment.y2) },
+          ]);
+          page.drawSvgPath(arrowPath, {
+            x: segment.x2,
+            y: segment.y2,
+            color: strokeColor,
+            opacity: 0.95,
+          });
+        }
+      }
     }
 
     // 2. Vector balloon shape
@@ -236,18 +273,73 @@ export async function exportBalloonedPdfBytes(
     });
   }
 
+  // 4. Vector scalloped Revision Clouds
+  for (const cloud of revisionClouds) {
+    const pageIdx = cloud.page - 1;
+    if (pageIdx < 0 || pageIdx >= pages.length) continue;
+
+    const page = pages[pageIdx];
+    const { width: pageW, height: pageH } = page.getSize();
+    const rot = normalizeRotation(page.getRotation().angle);
+    const pdfBox = normalizedRectToPdfRect(cloud.rect, pageW, pageH, rot);
+    const cloudColor = parseHexToRgb(cloud.color || '#DC2626');
+    const scallop = Math.max(10, Math.min(20, Math.min(pdfBox.width, pdfBox.height) * 0.25));
+    const cloudPath = buildRevisionCloudPath(0, 0, pdfBox.width, pdfBox.height, scallop);
+
+    // drawSvgPath uses y-down relative to (x, y); anchor at top-left of pdfBox in PDF y-up coords
+    page.drawSvgPath(cloudPath, {
+      x: pdfBox.x,
+      y: pdfBox.y + pdfBox.height,
+      borderColor: cloudColor,
+      borderWidth: 1.5,
+      borderOpacity: 0.9,
+      color: cloudColor,
+      opacity: 0.04,
+    });
+
+    if (cloud.label.trim()) {
+      const labelText = cloud.label.trim();
+      const fontSize = 8.5;
+      const textWidth = font.widthOfTextAtSize(labelText, fontSize);
+      const capHeight = fontSize * 0.72;
+      const badgeAnchor = normalizedToPdfPoint(
+        Math.min(0.98, cloud.rect.x + cloud.rect.w),
+        Math.max(0.02, cloud.rect.y),
+        pageW,
+        pageH,
+        rot
+      );
+      const placement = computeRotatedTextPlacement(
+        badgeAnchor.x,
+        badgeAnchor.y,
+        textWidth,
+        capHeight,
+        rot
+      );
+      page.drawText(labelText, {
+        x: placement.x,
+        y: placement.y,
+        size: fontSize,
+        font,
+        color: cloudColor,
+        rotate: degrees(placement.rotateDeg),
+      });
+    }
+  }
+
   return pdfDoc.save();
 }
 
 /**
  * Extracts a single 1-indexed sheet from the original PDF and stamps only that
- * sheet's vector balloons onto it (preserving original page size & /Rotate).
+ * sheet's vector balloons & revision clouds onto it (preserving original page size & /Rotate).
  */
 export async function exportSingleSheetPdfBytes(
   originalPdfBytes: Uint8Array,
   pageNumber: number,
   balloons: BalloonItem[],
-  style: BalloonStyle
+  style: BalloonStyle,
+  revisionClouds: RevisionCloud[] = []
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
   const pageCount = srcDoc.getPageCount();
@@ -261,8 +353,11 @@ export async function exportSingleSheetPdfBytes(
   const sheetBalloons = balloons
     .filter((b) => b.page === idx + 1)
     .map((b) => ({ ...b, page: 1 }));
+  const sheetClouds = revisionClouds
+    .filter((c) => c.page === idx + 1)
+    .map((c) => ({ ...c, page: 1 }));
 
-  return exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style);
+  return exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style, sheetClouds);
 }
 
 /**
@@ -273,7 +368,8 @@ export async function exportPerSheetPdfFiles(
   originalPdfBytes: Uint8Array,
   balloons: BalloonItem[],
   style: BalloonStyle,
-  stem: string
+  stem: string,
+  revisionClouds: RevisionCloud[] = []
 ): Promise<Array<{ pageNumber: number; fileName: string; bytes: Uint8Array }>> {
   const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
   const pageCount = srcDoc.getPageCount();
@@ -288,7 +384,10 @@ export async function exportPerSheetPdfFiles(
     const sheetBalloons = balloons
       .filter((b) => b.page === p)
       .map((b) => ({ ...b, page: 1 }));
-    const stamped = await exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style);
+    const sheetClouds = revisionClouds
+      .filter((c) => c.page === p)
+      .map((c) => ({ ...c, page: 1 }));
+    const stamped = await exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style, sheetClouds);
     const label = String(p).padStart(padDigits, '0');
     results.push({
       pageNumber: p,

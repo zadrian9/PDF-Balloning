@@ -4,6 +4,8 @@ import { FairFormsModal } from './components/FairFormsModal';
 import { InspectionTable } from './components/InspectionTable';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
+import { SheetThumbnailDrawer } from './components/SheetThumbnailDrawer';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { Toolbar } from './components/Toolbar';
 import { downloadProjectJson } from './state/persistence';
 import { useProjectStore } from './state/useProjectStore';
@@ -35,6 +37,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fairModalOpen, setFairModalOpen] = useState(false);
   const [fairModalTab, setFairModalTab] = useState<'form1' | 'form2' | 'template'>('form1');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [showThumbnails, setShowThumbnails] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const canvasHandleRef = useRef<DrawingCanvasHandle>(null);
 
@@ -43,7 +47,7 @@ export default function App() {
     setFairModalOpen(true);
   }, []);
 
-  // Full CAD keyboard shortcuts (V/B/C/A, Ctrl+Z/Y, Delete/Backspace, Arrow nudge, Escape)
+  // Full CAD keyboard shortcuts (V/B/C/A/R/?, Ctrl+Z/Y, Delete/Backspace, Arrow nudge, Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -64,19 +68,31 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (settingsOpen) {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (settingsOpen) {
           setSettingsOpen(false);
         } else if (fairModalOpen) {
           setFairModalOpen(false);
         } else if (store.autoCandidates.length > 0) {
           store.dismissAutoCandidates();
+        } else if (store.selectedCloudId) {
+          store.setSelectedCloudId(null);
         } else if (store.selectedIds.length > 0) {
           store.setSelectedIds([]);
         }
         return;
       }
 
-      if (isEditableElement(e.target) || settingsOpen || fairModalOpen) return;
+      if (isEditableElement(e.target)) return;
+
+      if (!mod && e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
+      if (settingsOpen || fairModalOpen || shortcutsOpen) return;
 
       const lower = e.key.toLowerCase();
       if (!mod && lower === 'v') {
@@ -95,11 +111,22 @@ export default function App() {
         store.setTool('auto-area');
         return;
       }
-
-      if ((e.key === 'Delete' || e.key === 'Backspace') && store.selectedIds.length > 0) {
-        e.preventDefault();
-        store.deleteBalloons(store.selectedIds);
+      if (!mod && lower === 'r') {
+        store.setTool('cloud');
         return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (store.selectedCloudId) {
+          e.preventDefault();
+          store.deleteRevisionCloud(store.selectedCloudId);
+          return;
+        }
+        if (store.selectedIds.length > 0) {
+          e.preventDefault();
+          store.deleteBalloons(store.selectedIds);
+          return;
+        }
       }
 
       if (
@@ -119,7 +146,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fairModalOpen, settingsOpen, store]);
+  }, [fairModalOpen, settingsOpen, shortcutsOpen, store]);
 
   const handleSplitterPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -156,7 +183,8 @@ export default function App() {
       const stamped = await exportBalloonedPdfBytes(
         store.originalPdfBytes,
         store.balloons,
-        store.balloonStyle
+        store.balloonStyle,
+        store.revisionClouds
       );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const blob = new Blob([new Uint8Array(stamped)], { type: 'application/pdf' });
@@ -180,7 +208,8 @@ export default function App() {
         store.originalPdfBytes,
         store.currentPage,
         store.balloons,
-        store.balloonStyle
+        store.balloonStyle,
+        store.revisionClouds
       );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const sheetTag = String(store.currentPage).padStart(2, '0');
@@ -206,7 +235,8 @@ export default function App() {
         store.originalPdfBytes,
         store.balloons,
         store.balloonStyle,
-        stem
+        stem,
+        store.revisionClouds
       );
       const blob = new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' });
       triggerFileDownload(blob, `${stem}_per_sheet_PDFs.zip`);
@@ -238,6 +268,7 @@ export default function App() {
         balloonStyle: store.balloonStyle,
         numbering: store.numbering,
         balloons: store.balloons,
+        revisionClouds: store.revisionClouds,
       });
       const blob = new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' });
       triggerFileDownload(blob, `${stem}_FAIR_Inspection_Package.zip`);
@@ -323,6 +354,7 @@ export default function App() {
       balloonStyle: store.balloonStyle,
       numbering: store.numbering,
       balloons: store.balloons,
+      revisionClouds: store.revisionClouds,
     });
     store.notify('Saved .balloon.json project file.', 'success');
   };
@@ -376,6 +408,9 @@ export default function App() {
         onExportShopSheet={handleExportShopSheet}
         onExportCsv={handleExportCsv}
         onOpenSettings={() => setSettingsOpen(true)}
+        showThumbnails={showThumbnails}
+        onToggleThumbnails={() => setShowThumbnails((v) => !v)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <main
@@ -386,6 +421,18 @@ export default function App() {
           className="flex min-h-0 min-w-0 shrink-0"
           style={isTopBottom ? { height: primaryPct } : { width: primaryPct }}
         >
+          {showThumbnails && store.pdfDoc && (
+            <SheetThumbnailDrawer
+              pdfDoc={store.pdfDoc}
+              pageCount={store.pageCount}
+              currentPage={store.currentPage}
+              balloons={store.balloons}
+              revisionClouds={store.revisionClouds}
+              shopSampleCount={store.shopTemplate.sampleCount}
+              onSelectPage={store.setCurrentPage}
+              onClose={() => setShowThumbnails(false)}
+            />
+          )}
           <DrawingCanvas
             ref={canvasHandleRef}
             pdfDoc={store.pdfDoc}
@@ -396,9 +443,11 @@ export default function App() {
             ocrRotation={store.ocrRotation}
             tolerances={store.tolerances}
             balloons={store.balloons}
+            revisionClouds={store.revisionClouds}
             balloonStyle={store.balloonStyle}
             zoneGrid={store.zoneGrid}
             selectedIds={store.selectedIds}
+            selectedCloudId={store.selectedCloudId}
             isLoadingDoc={store.isLoadingDoc}
             isOcrRunning={store.isOcrRunning}
             previousPdfDoc={store.previousPdfDoc}
@@ -424,6 +473,7 @@ export default function App() {
             onClearRecentSessions={store.clearRecentSessions}
             onSetOcrRunning={store.setIsOcrRunning}
             onSelectSingle={store.setSelectedId}
+            onSelectCloud={store.setSelectedCloudId}
             onToggleSelect={store.toggleSelectId}
             onSetSelection={store.setSelectedIds}
             onAddManualBalloon={store.addManualBalloon}
@@ -434,6 +484,10 @@ export default function App() {
             onGroupSelected={store.groupSelectedBalloons}
             onAddSubBalloon={store.addSubBalloon}
             onUpdateBalloonBox={store.updateBalloonBox}
+            onSetBalloonLeaderTarget={store.setBalloonLeaderTarget}
+            onAddRevisionCloud={store.addRevisionCloud}
+            onUpdateRevisionCloud={store.updateRevisionCloud}
+            onDeleteRevisionCloud={store.deleteRevisionCloud}
             onApplyReReadText={store.applyReReadText}
             onOpenFile={store.openDrawingFile}
             onLoadSample={store.loadSampleDrawing}
@@ -468,8 +522,16 @@ export default function App() {
             balloons={store.balloons}
             selectedIds={store.selectedIds}
             activeUnits={store.tolerances.units}
-            onSelectBalloon={store.selectBalloonAndFocusPage}
+            onSelectBalloon={(id, additive) => {
+              store.selectBalloonAndFocusPage(id, additive);
+              if (!additive) {
+                canvasHandleRef.current?.focusBalloon(id);
+              }
+            }}
             onUpdateField={store.updateBalloonField}
+            onUpdateMeasuredValue={store.updateBalloonMeasuredValue}
+            onReparseRequirement={store.reparseBalloonRequirement}
+            onImportCmmCsv={(file) => void store.importCmmCsvFile(file)}
             onDeleteBalloon={store.deleteBalloon}
             onRenumber={store.renumberBalloons}
             onAddSubBalloon={store.addSubBalloon}
@@ -514,10 +576,14 @@ export default function App() {
         onChangeFairForm2={store.setFairForm2}
         shopTemplate={store.shopTemplate}
         onChangeShopTemplate={store.setShopTemplate}
+        canExtractTitleBlock={Boolean(store.pdfDoc)}
+        onExtractTitleBlock={() => void store.extractTitleBlockFromCurrentPdf(true)}
         onExportFullFair={handleExportAs9102}
         onExportShopSheet={handleExportShopSheet}
         onNotify={store.notify}
       />
+
+      <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <OfflineIndicator />
 

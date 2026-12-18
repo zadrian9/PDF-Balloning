@@ -357,6 +357,15 @@ describe('Local Vector PDF, ExcelJS, CSV, and JSON Exports', () => {
     const balloonsWithFail: BalloonItem[] = [
       { ...SAMPLE_BALLOONS[0], measuredValues: ['0.2505', '0.2501', '0.2510', '', ''] }, // PASS
       { ...SAMPLE_BALLOONS[1], measuredValues: ['1.885', '', '', '', ''] }, // FAIL (> max 1.878)
+      {
+        ...SAMPLE_BALLOONS[1],
+        id: 'b-3',
+        charNo: '3',
+        requirement: 'R.030 MAX',
+        min: '',
+        max: '0.030',
+        measuredValues: ['0.025', '', '', '', ''], // One-sided MAX-only PASS
+      },
     ];
 
     const bytes = await generateShopSheetWorkbook(
@@ -389,8 +398,14 @@ describe('Local Vector PDF, ExcelJS, CSV, and JSON Exports', () => {
       formula?: string;
       result?: string;
     };
-    expect(row1Status.formula).toContain('IF(AND(MIN(');
+    const row3Status = ws.getRow(7).getCell(statusColIdx).value as {
+      formula?: string;
+      result?: string;
+    };
+    expect(row1Status.formula).toContain('MIN(');
+    expect(row1Status.formula).toContain('MAX(');
     expect(row1Status.result).toBe('PASS');
     expect(row2Status.result).toBe('FAIL');
+    expect(row3Status.result).toBe('PASS');
   });
 });

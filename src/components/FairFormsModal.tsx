@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Plus, Trash2, Upload, X } from 'lucide-react';
+import { Download, FileSearch, Plus, Trash2, Upload, X } from 'lucide-react';
 import {
   DEFAULT_SHOP_TEMPLATE,
   type FairForm1Data,
@@ -27,6 +27,8 @@ interface FairFormsModalProps {
   onChangeFairForm2: (next: FairForm2Data) => void;
   shopTemplate: ShopTemplateConfig;
   onChangeShopTemplate: (next: ShopTemplateConfig) => void;
+  canExtractTitleBlock?: boolean;
+  onExtractTitleBlock?: () => void;
   onExportFullFair: () => void;
   onExportShopSheet: () => void;
   onNotify: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -48,6 +50,8 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
   onChangeFairForm2,
   shopTemplate,
   onChangeShopTemplate,
+  canExtractTitleBlock = false,
+  onExtractTitleBlock,
   onExportFullFair,
   onExportShopSheet,
   onNotify,
@@ -160,14 +164,27 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
               Fields 1–4 stay cross-linked across Form 1, Form 2, and Form 3 on Excel export.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Close FAIR package editor"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {canExtractTitleBlock && onExtractTitleBlock && (
+              <button
+                type="button"
+                onClick={onExtractTitleBlock}
+                title="Scan Sheet 1 vector text for Part No., Rev, Drawing No., Material, and Finish"
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-md text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors cursor-pointer"
+              >
+                <FileSearch className="w-3.5 h-3.5" />
+                Auto-Fill from Title Block
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close FAIR package editor"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Synced Header Fields 1-4 Bar */}
@@ -644,16 +661,19 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
                 </div>
               ) : (
                 <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-xs">
+                  <table className="w-full min-w-[980px] text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-400">
                       <tr>
                         <th className="px-2 py-1.5 text-left font-medium w-28">Category</th>
                         <th className="px-2 py-1.5 text-left font-medium">5. Name</th>
                         <th className="px-2 py-1.5 text-left font-medium">6. Spec No.</th>
+                        <th className="px-2 py-1.5 text-left font-medium w-20">7. Code</th>
                         <th className="px-2 py-1.5 text-left font-medium">8. Supplier</th>
                         <th className="px-2 py-1.5 text-left font-medium w-20">9. Appr.</th>
                         <th className="px-2 py-1.5 text-left font-medium">10. Cert / CoC #</th>
-                        <th className="px-2 py-1.5 text-left font-medium">11/12. Test / Rpt</th>
+                        <th className="px-2 py-1.5 text-left font-medium">11. Func. Test #</th>
+                        <th className="px-2 py-1.5 text-left font-medium">12. Accept. Rpt #</th>
+                        <th className="px-2 py-1.5 text-left font-medium">13. Comments</th>
                         <th className="w-8" />
                       </tr>
                     </thead>
@@ -696,6 +716,19 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
                               onChange={(e) => {
                                 const next = [...fairForm2.items];
                                 next[i] = { ...item, specification: e.target.value };
+                                onChangeFairForm2({ ...fairForm2, items: next });
+                              }}
+                              className={`${inputClass} font-mono`}
+                            />
+                          </td>
+                          <td className="p-1">
+                            <input
+                              type="text"
+                              value={item.code}
+                              placeholder="Code"
+                              onChange={(e) => {
+                                const next = [...fairForm2.items];
+                                next[i] = { ...item, code: e.target.value };
                                 onChangeFairForm2({ ...fairForm2, items: next });
                               }}
                               className={`${inputClass} font-mono`}
@@ -748,14 +781,40 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
                           <td className="p-1">
                             <input
                               type="text"
+                              value={item.functionalTestNo}
+                              placeholder="ATP-100"
+                              onChange={(e) => {
+                                const next = [...fairForm2.items];
+                                next[i] = { ...item, functionalTestNo: e.target.value };
+                                onChangeFairForm2({ ...fairForm2, items: next });
+                              }}
+                              className={`${inputClass} font-mono`}
+                            />
+                          </td>
+                          <td className="p-1">
+                            <input
+                              type="text"
                               value={item.acceptanceReportNo}
-                              placeholder="ATP / Report #"
+                              placeholder="Report #"
                               onChange={(e) => {
                                 const next = [...fairForm2.items];
                                 next[i] = { ...item, acceptanceReportNo: e.target.value };
                                 onChangeFairForm2({ ...fairForm2, items: next });
                               }}
                               className={`${inputClass} font-mono`}
+                            />
+                          </td>
+                          <td className="p-1">
+                            <input
+                              type="text"
+                              value={item.comments}
+                              placeholder="Notes"
+                              onChange={(e) => {
+                                const next = [...fairForm2.items];
+                                next[i] = { ...item, comments: e.target.value };
+                                onChangeFairForm2({ ...fairForm2, items: next });
+                              }}
+                              className={inputClass}
                             />
                           </td>
                           <td className="p-1 text-center">
@@ -779,6 +838,32 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
                   </table>
                 </div>
               )}
+
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 max-w-md">
+                <div>
+                  <label className={labelClass}>Form 2 Prepared By</label>
+                  <input
+                    type="text"
+                    value={fairForm2.preparedBy}
+                    onChange={(e) =>
+                      onChangeFairForm2({ ...fairForm2, preparedBy: e.target.value })
+                    }
+                    placeholder="Quality Engineer"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Date</label>
+                  <input
+                    type="date"
+                    value={fairForm2.preparedDate}
+                    onChange={(e) =>
+                      onChangeFairForm2({ ...fairForm2, preparedDate: e.target.value })
+                    }
+                    className={inputClass}
+                  />
+                </div>
+              </div>
             </div>
           )}
 

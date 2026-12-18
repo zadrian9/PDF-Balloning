@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ClipboardList,
+  FileUp,
   GitBranchPlus,
   GripVertical,
   Hash,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Sliders,
   SquareCode,
@@ -26,6 +28,8 @@ import {
 } from '../types';
 import { formatFeatureControlFrame } from '../utils/dimensionParser';
 
+export type QualityQuickFilter = 'all' | 'unmeasured' | 'failed' | 'critical' | 'delta';
+
 interface InspectionTableProps {
   tableMode: TableMode;
   onChangeTableMode: (mode: TableMode) => void;
@@ -42,6 +46,9 @@ interface InspectionTableProps {
     field: K,
     value: BalloonItem[K]
   ) => void;
+  onUpdateMeasuredValue: (id: string, sampleIdx: number, value: string) => void;
+  onReparseRequirement: (id: string) => void;
+  onImportCmmCsv: (file: File) => void;
   onDeleteBalloon: (id: string) => void;
   onRenumber: () => void;
   onAddSubBalloon: (parentId: string) => void;
@@ -51,6 +58,40 @@ interface InspectionTableProps {
   onConvertAllUnits: (target: 'in' | 'mm') => void;
   shopSampleCount: number;
   onOpenFairForms: (tab: 'form1' | 'form2' | 'template') => void;
+}
+
+export function evaluateSampleStatus(
+  b: BalloonItem,
+  sampleCount: number
+): { status: 'PASS' | 'FAIL' | ''; outOfTol: boolean[] } {
+  const hasMin = b.min.trim() !== '' && Number.isFinite(Number(b.min));
+  const hasMax = b.max.trim() !== '' && Number.isFinite(Number(b.max));
+  const minNum = hasMin ? Number(b.min) : -Infinity;
+  const maxNum = hasMax ? Number(b.max) : Infinity;
+
+  const outOfTol: boolean[] = [];
+  let measuredCount = 0;
+  let anyFail = false;
+
+  for (let s = 0; s < sampleCount; s++) {
+    const raw =
+      s === 0 ? (b.measuredValues[0] ?? b.results ?? '') : (b.measuredValues[s] ?? '');
+    const trimmed = raw.trim();
+    if ((hasMin || hasMax) && trimmed !== '' && Number.isFinite(Number(trimmed))) {
+      const val = Number(trimmed);
+      measuredCount++;
+      const bad = val < minNum || val > maxNum;
+      outOfTol.push(bad);
+      if (bad) anyFail = true;
+    } else {
+      outOfTol.push(false);
+    }
+  }
+
+  if (measuredCount === 0 || (!hasMin && !hasMax)) {
+    return { status: '', outOfTol };
+  }
+  return { status: anyFail ? 'FAIL' : 'PASS', outOfTol };
 }
 
 const DESIGNATOR_OPTIONS: CharDesignator[] = [
@@ -68,6 +109,7 @@ const FEATURE_TYPE_OPTIONS: FeatureType[] = [
   'Linear',
   'Diameter',
   'Radius',
+  'Chamfer',
   'Angle',
   'Thread',
   'GD&T',
@@ -85,6 +127,15 @@ interface ActiveInputMeta {
   el: HTMLInputElement;
 }
 
+function hasAnyMeasurement(b: BalloonItem): boolean {
+  if (b.results.trim() !== '') return true;
+  return (b.measuredValues ?? []).some((v) => v.trim() !== '');
+}
+
+function isCriticalOrKey(b: BalloonItem): boolean {
+  return b.designator === 'Critical' || b.designator === 'Key' || b.designator === 'Safety';
+}
+
 export const InspectionTable: React.FC<InspectionTableProps> = ({
   tableMode,
   onChangeTableMode,
@@ -97,6 +148,9 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   activeUnits,
   onSelectBalloon,
   onUpdateField,
+  onUpdateMeasuredValue,
+  onReparseRequirement,
+  onImportCmmCsv,
   onDeleteBalloon,
   onRenumber,
   onAddSubBalloon,
@@ -108,8 +162,10 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   onOpenFairForms,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState<QualityQuickFilter>('all');
   const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
+  const cmmFileInputRef = useRef<HTMLInputElement>(null);
 
   // GD&T Feature Control Frame Builder state
   const [fcfOpen, setFcfOpen] = useState(false);
@@ -134,19 +190,51 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
     }
   }, [primarySelectedId]);
 
+  const qualitySummary = useMemo(() => {
+    let measured = 0;
+    let pass = 0;
+    let fail = 0;
+    let openNcr = 0;
+    let critical = 0;
+    let delta = 0;
+
+    for (const b of balloons) {
+      if (hasAnyMeasurement(b)) measured++;
+      const evalRes = evaluateSampleStatus(b, shopSampleCount);
+      if (evalRes.status === 'PASS') pass++;
+      else if (evalRes.status === 'FAIL') fail++;
+      if (b.ncrNumber.trim() !== '') openNcr++;
+      if (isCriticalOrKey(b)) critical++;
+      if (b.deltaStatus && b.deltaStatus.trim() !== '') delta++;
+    }
+
+    const total = balloons.length;
+    const pct = total > 0 ? Math.round((measured / total) * 100) : 0;
+    const unmeasured = total - measured;
+    return { total, measured, unmeasured, pct, pass, fail, openNcr, critical, delta };
+  }, [balloons, shopSampleCount]);
+
   const filteredBalloons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return balloons;
-    return balloons.filter(
-      (b) =>
+    return balloons.filter((b) => {
+      if (quickFilter === 'unmeasured' && hasAnyMeasurement(b)) return false;
+      if (quickFilter === 'failed' && evaluateSampleStatus(b, shopSampleCount).status !== 'FAIL') {
+        return false;
+      }
+      if (quickFilter === 'critical' && !isCriticalOrKey(b)) return false;
+      if (quickFilter === 'delta' && !(b.deltaStatus && b.deltaStatus.trim() !== '')) return false;
+
+      if (!q) return true;
+      return (
         b.charNo.toLowerCase().includes(q) ||
         b.refLocation.toLowerCase().includes(q) ||
         b.requirement.toLowerCase().includes(q) ||
         b.tooling.toLowerCase().includes(q) ||
         b.comments.toLowerCase().includes(q) ||
         b.nominal.toLowerCase().includes(q)
-    );
-  }, [balloons, searchQuery]);
+      );
+    });
+  }, [balloons, quickFilter, searchQuery, shopSampleCount]);
 
   const insertTextIntoActiveOrSelected = (snippet: string) => {
     const active = activeInputRef.current;
@@ -324,6 +412,29 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
             </>
           )}
 
+          <input
+            ref={cmmFileInputRef}
+            type="file"
+            accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onImportCmmCsv(f);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            disabled={balloons.length === 0}
+            onClick={() => cmmFileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+            title="Import CMM / Keyence / Mitutoyo CSV or TSV measurement results matched by Characteristic No."
+          >
+            <FileUp className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>Import CMM CSV</span>
+          </button>
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -348,6 +459,87 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Feature 4: Inspection Completion & Quality Summary Bar */}
+      {balloons.length > 0 && (
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-slate-50/90 dark:bg-[#0D1320] border-b border-slate-200 dark:border-slate-800 text-[11px]">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                {qualitySummary.pct}% Inspected
+              </span>
+              <div className="w-20 h-1.5 rounded-sm bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-blue-600 dark:bg-blue-500 transition-all"
+                  style={{ width: `${qualitySummary.pct}%` }}
+                />
+              </div>
+              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                ({qualitySummary.measured}/{qualitySummary.total})
+              </span>
+            </div>
+
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700" />
+
+            <div className="flex items-center gap-2.5 font-mono tabular-nums">
+              <span className="text-emerald-700 dark:text-emerald-400">
+                Pass: <strong>{qualitySummary.pass}</strong>
+              </span>
+              <span
+                className={
+                  qualitySummary.fail > 0
+                    ? 'text-red-600 dark:text-red-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }
+              >
+                Fail: <strong>{qualitySummary.fail}</strong>
+              </span>
+              <span
+                className={
+                  qualitySummary.openNcr > 0
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }
+              >
+                NCR: <strong>{qualitySummary.openNcr}</strong>
+              </span>
+              <span className="text-slate-600 dark:text-slate-300">
+                Crit/Key: <strong>{qualitySummary.critical}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Quick quality filters">
+            {(
+              [
+                ['all', `All (${qualitySummary.total})`],
+                ['unmeasured', `Unmeasured (${qualitySummary.unmeasured})`],
+                ['failed', `Failed (${qualitySummary.fail})`],
+                ['critical', `Critical/Key (${qualitySummary.critical})`],
+                ['delta', `Delta (${qualitySummary.delta})`],
+              ] as const
+            ).map(([key, label]) => {
+              const active = quickFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setQuickFilter(key)}
+                  className={`h-5 px-1.5 rounded text-[10px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? key === 'failed'
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-slate-800 dark:bg-blue-600 text-white border-slate-800 dark:border-blue-600'
+                      : 'bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* AS9102 Rev C Header Block (Fields 1–4) */}
       <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-2 px-3 py-1.5 bg-white dark:bg-[#0F1522] border-b border-slate-200 dark:border-slate-800">
@@ -678,21 +870,37 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       </select>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
-                      <input
-                        type="text"
-                        value={b.requirement}
-                        onFocus={(e) => {
-                          activeInputRef.current = {
-                            balloonId: b.id,
-                            field: 'requirement',
-                            el: e.currentTarget,
-                          };
-                        }}
-                        onChange={(e) => onUpdateField(b.id, 'requirement', e.target.value)}
-                        placeholder="Enter requirement / callout"
-                        aria-label="Requirement"
-                        className={monoCellInputCls}
-                      />
+                      <div className="flex items-center gap-0.5 group/req">
+                        <input
+                          type="text"
+                          value={b.requirement}
+                          onFocus={(e) => {
+                            activeInputRef.current = {
+                              balloonId: b.id,
+                              field: 'requirement',
+                              el: e.currentTarget,
+                            };
+                          }}
+                          onChange={(e) => onUpdateField(b.id, 'requirement', e.target.value)}
+                          placeholder="Enter requirement / callout"
+                          aria-label="Requirement"
+                          className={monoCellInputCls}
+                        />
+                        {b.requirement.trim() && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onReparseRequirement(b.id);
+                            }}
+                            className="inline-flex items-center justify-center w-5 h-5 rounded text-slate-400 opacity-60 group-hover/req:opacity-100 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 shrink-0 cursor-pointer transition-opacity"
+                            title="Re-parse Requirement into Nominal, ±Tol, Min, Max, Feature Type & Units"
+                            aria-label={`Re-parse requirement for ${b.charNo}`}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
                       <input
@@ -871,6 +1079,17 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 <th className="py-2 px-2 w-32 border-r border-slate-200/80 dark:border-slate-800">
                   Tooling
                 </th>
+                {Array.from({ length: shopSampleCount }, (_, sIdx) => (
+                  <th
+                    key={`m-head-${sIdx}`}
+                    className="py-2 px-2 w-24 text-right border-r border-slate-200/80 dark:border-slate-800"
+                  >
+                    Meas {sIdx + 1}
+                  </th>
+                ))}
+                <th className="py-2 px-2 w-20 text-center border-r border-slate-200/80 dark:border-slate-800">
+                  Status
+                </th>
                 <th className="py-2 px-1.5 w-16 text-center" aria-label="Actions" />
               </tr>
             </thead>
@@ -879,6 +1098,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 const canConvertUnit = b.units === 'in' || b.units === 'mm';
+                const sampleEval = evaluateSampleStatus(b, shopSampleCount);
                 return (
                   <tr
                     key={b.id}
@@ -969,19 +1189,35 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       </select>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
-                      <input
-                        type="text"
-                        value={b.requirement}
-                        onFocus={(e) => {
-                          activeInputRef.current = {
-                            balloonId: b.id,
-                            field: 'requirement',
-                            el: e.currentTarget,
-                          };
-                        }}
-                        onChange={(e) => onUpdateField(b.id, 'requirement', e.target.value)}
-                        className={monoCellInputCls}
-                      />
+                      <div className="flex items-center gap-0.5 group/req">
+                        <input
+                          type="text"
+                          value={b.requirement}
+                          onFocus={(e) => {
+                            activeInputRef.current = {
+                              balloonId: b.id,
+                              field: 'requirement',
+                              el: e.currentTarget,
+                            };
+                          }}
+                          onChange={(e) => onUpdateField(b.id, 'requirement', e.target.value)}
+                          className={monoCellInputCls}
+                        />
+                        {b.requirement.trim() && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onReparseRequirement(b.id);
+                            }}
+                            className="inline-flex items-center justify-center w-5 h-5 rounded text-slate-400 opacity-60 group-hover/req:opacity-100 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 shrink-0 cursor-pointer transition-opacity"
+                            title="Re-parse Requirement into Nominal, ±Tol, Min, Max, Feature Type & Units"
+                            aria-label={`Re-parse requirement for ${b.charNo}`}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
                       <input
@@ -1083,6 +1319,49 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         aria-label="Tooling"
                         className={cellInputCls}
                       />
+                    </td>
+                    {Array.from({ length: shopSampleCount }, (_, sIdx) => {
+                      const val =
+                        sIdx === 0
+                          ? (b.measuredValues[0] ?? b.results ?? '')
+                          : (b.measuredValues[sIdx] ?? '');
+                      const isOot = sampleEval.outOfTol[sIdx];
+                      return (
+                        <td
+                          key={`m-cell-${b.id}-${sIdx}`}
+                          className={`p-1 border-r border-slate-200/60 dark:border-slate-800/70 ${
+                            isOot ? 'bg-red-50/90 dark:bg-red-950/45' : ''
+                          }`}
+                        >
+                          <input
+                            type="text"
+                            value={val}
+                            onChange={(e) =>
+                              onUpdateMeasuredValue(b.id, sIdx, e.target.value)
+                            }
+                            placeholder="—"
+                            aria-label={`Measured ${sIdx + 1} for ${b.charNo}`}
+                            className={`${monoCellInputCls} text-right ${
+                              isOot
+                                ? 'text-red-700 dark:text-red-300 font-semibold'
+                                : ''
+                            }`}
+                          />
+                        </td>
+                      );
+                    })}
+                    <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70">
+                      {sampleEval.status === 'PASS' ? (
+                        <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                          PASS
+                        </span>
+                      ) : sampleEval.status === 'FAIL' ? (
+                        <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-300">
+                          FAIL
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-300 dark:text-slate-600">—</span>
+                      )}
                     </td>
                     <td className="p-1">
                       <div className="flex items-center justify-center gap-0.5">

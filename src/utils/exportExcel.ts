@@ -842,18 +842,28 @@ export async function generateShopSheetWorkbook(
             : b.measuredValues[def.sampleIdx] ?? '';
         return parseNumericOrRaw(raw);
       }
-      if (def.isPassFail && minLetter && maxLetter && firstSampleLetter && lastSampleLetter) {
+      if (def.isPassFail && (minLetter || maxLetter) && firstSampleLetter && lastSampleLetter) {
         const sampleRange = `${firstSampleLetter}${rowNum}:${lastSampleLetter}${rowNum}`;
-        const minRef = `${minLetter}${rowNum}`;
-        const maxRef = `${maxLetter}${rowNum}`;
-        // Live Excel Pass/Fail formula evaluating all N measured cells against Min and Max
-        const formula = `IF(OR(COUNT(${sampleRange})=0,NOT(ISNUMBER(${minRef})),NOT(ISNUMBER(${maxRef}))),"",IF(AND(MIN(${sampleRange})>=${minRef},MAX(${sampleRange})<=${maxRef}),"PASS","FAIL"))`;
+        const minRef = minLetter ? `${minLetter}${rowNum}` : null;
+        const maxRef = maxLetter ? `${maxLetter}${rowNum}` : null;
+
+        // Live Excel Pass/Fail formula supporting both two-sided and one-sided (MIN-only / MAX-only) limits
+        let formula: string;
+        if (minRef && maxRef) {
+          formula = `IF(OR(COUNT(${sampleRange})=0,AND(NOT(ISNUMBER(${minRef})),NOT(ISNUMBER(${maxRef})))),"",IF(AND(IF(ISNUMBER(${minRef}),MIN(${sampleRange})>=${minRef},TRUE),IF(ISNUMBER(${maxRef}),MAX(${sampleRange})<=${maxRef},TRUE)),"PASS","FAIL"))`;
+        } else if (minRef) {
+          formula = `IF(OR(COUNT(${sampleRange})=0,NOT(ISNUMBER(${minRef}))),"",IF(MIN(${sampleRange})>=${minRef},"PASS","FAIL"))`;
+        } else {
+          formula = `IF(OR(COUNT(${sampleRange})=0,NOT(ISNUMBER(${maxRef}))),"",IF(MAX(${sampleRange})<=${maxRef},"PASS","FAIL"))`;
+        }
 
         // Precompute cached result for clean display before Excel recalculates
-        const minNum = Number(b.min);
-        const maxNum = Number(b.max);
+        const hasMin = b.min.trim() !== '' && Number.isFinite(Number(b.min));
+        const hasMax = b.max.trim() !== '' && Number.isFinite(Number(b.max));
+        const minNum = hasMin ? Number(b.min) : -Infinity;
+        const maxNum = hasMax ? Number(b.max) : Infinity;
         let result = '';
-        if (b.min !== '' && b.max !== '' && Number.isFinite(minNum) && Number.isFinite(maxNum)) {
+        if (hasMin || hasMax) {
           const measuredNums: number[] = [];
           for (let s = 0; s < sampleCount; s++) {
             const raw = s === 0 ? b.measuredValues[0] ?? b.results ?? '' : b.measuredValues[s] ?? '';
@@ -916,8 +926,15 @@ export async function generateShopSheetWorkbook(
   if (template.highlightOutOfTolerance && balloons.length > 0) {
     const lastDataRow = 4 + balloons.length;
 
-    if (firstSampleLetter && lastSampleLetter && minLetter && maxLetter) {
+    if (firstSampleLetter && lastSampleLetter && (minLetter || maxLetter)) {
       const sampleBlockRef = `${firstSampleLetter}5:${lastSampleLetter}${lastDataRow}`;
+      const condParts: string[] = [];
+      if (minLetter) {
+        condParts.push(`AND(ISNUMBER($${minLetter}5),${firstSampleLetter}5<$${minLetter}5)`);
+      }
+      if (maxLetter) {
+        condParts.push(`AND(ISNUMBER($${maxLetter}5),${firstSampleLetter}5>$${maxLetter}5)`);
+      }
       ws.addConditionalFormatting({
         ref: sampleBlockRef,
         rules: [
@@ -925,7 +942,7 @@ export async function generateShopSheetWorkbook(
             type: 'expression',
             priority: 1,
             formulae: [
-              `AND(ISNUMBER(${firstSampleLetter}5),ISNUMBER($${minLetter}5),ISNUMBER($${maxLetter}5),OR(${firstSampleLetter}5<$${minLetter}5,${firstSampleLetter}5>$${maxLetter}5))`,
+              `AND(ISNUMBER(${firstSampleLetter}5),OR(${condParts.join(',')}))`,
             ],
             style: {
               fill: {

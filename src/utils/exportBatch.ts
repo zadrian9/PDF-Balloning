@@ -7,6 +7,7 @@ import type {
   FairForm2Data,
   FairHeader,
   NumberingConfig,
+  RevisionCloud,
   ShopTemplateConfig,
   ToleranceDefaults,
   ZoneGridConfig,
@@ -31,6 +32,7 @@ export interface FullPackageExportInput {
   balloonStyle: BalloonStyle;
   numbering: NumberingConfig;
   balloons: BalloonItem[];
+  revisionClouds?: RevisionCloud[];
 }
 
 /**
@@ -41,9 +43,16 @@ export async function generatePerSheetPdfZip(
   originalPdfBytes: Uint8Array,
   balloons: BalloonItem[],
   style: BalloonStyle,
-  stem: string
+  stem: string,
+  revisionClouds: RevisionCloud[] = []
 ): Promise<Uint8Array> {
-  const sheets = await exportPerSheetPdfFiles(originalPdfBytes, balloons, style, stem);
+  const sheets = await exportPerSheetPdfFiles(
+    originalPdfBytes,
+    balloons,
+    style,
+    stem,
+    revisionClouds
+  );
   const zip = new JSZip();
   for (const sheet of sheets) {
     zip.file(sheet.fileName, sheet.bytes);
@@ -77,15 +86,27 @@ export async function generateFullInspectionPackageZip(
     balloonStyle,
     numbering,
     balloons,
+    revisionClouds = [],
   } = input;
 
   const zip = new JSZip();
 
   if (originalPdfBytes) {
-    const fullPdf = await exportBalloonedPdfBytes(originalPdfBytes, balloons, balloonStyle);
+    const fullPdf = await exportBalloonedPdfBytes(
+      originalPdfBytes,
+      balloons,
+      balloonStyle,
+      revisionClouds
+    );
     zip.file(`${stem}_ballooned_all_sheets.pdf`, fullPdf);
 
-    const perSheet = await exportPerSheetPdfFiles(originalPdfBytes, balloons, balloonStyle, stem);
+    const perSheet = await exportPerSheetPdfFiles(
+      originalPdfBytes,
+      balloons,
+      balloonStyle,
+      stem,
+      revisionClouds
+    );
     const sheetsFolder = zip.folder('sheets');
     if (sheetsFolder) {
       for (const s of perSheet) {
@@ -120,6 +141,7 @@ export async function generateFullInspectionPackageZip(
     balloonStyle,
     numbering,
     balloons,
+    revisionClouds,
   });
   zip.file(`${stem}.balloon.json`, projectJson);
 

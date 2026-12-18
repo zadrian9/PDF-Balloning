@@ -72,6 +72,18 @@ describe('dimensionParser', () => {
     expect(stacked.featureType).toBe('Diameter');
     expect(stacked.min).toBe('0.248');
     expect(stacked.max).toBe('0.252');
+
+    const oddStacked = parseDimensionCallout('.251\n.250', INCH_DEFAULTS);
+    expect(oddStacked.nominal).toBe('0.2505');
+    expect(oddStacked.tolPlus).toBe('+0.0005');
+    expect(oddStacked.tolMinus).toBe('-0.0005');
+    expect(oddStacked.min).toBe('0.250');
+    expect(oddStacked.max).toBe('0.251');
+
+    const surface = parseDimensionCallout('Ra 1.6 μm', METRIC_DEFAULTS);
+    expect(surface.featureType).toBe('Surface');
+    expect(surface.min).toBe('0');
+    expect(surface.max).toBe('1.6');
   });
 
   it('parses angular dimensions with explicit and title-block default tolerances', () => {

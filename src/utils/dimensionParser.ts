@@ -151,6 +151,8 @@ export function normalizeCalloutText(raw: string): string {
     .replace(/\+\s*\/\s*-/g, '±')
     .replace(/[−–—]/g, '-')
     .replace(/\u00A0/g, ' ')
+    // Normalize European metric comma decimals (e.g., 12,5 ±0,1 -> 12.5 ±0.1)
+    .replace(/(\d),(\d)/g, '$1.$2')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n[ \t]+/g, '\n')
     .trim();
@@ -167,7 +169,7 @@ function lookupGeneralTolerance(
     const isInch = calloutUnit === 'in';
     const nominalMm = isInch ? nominalVal * MM_PER_INCH : nominalVal;
     const tolMm =
-      featureType === 'Radius'
+      featureType === 'Radius' || featureType === 'Chamfer'
         ? lookupIso2768BrokenEdge(nominalMm, defaults.isoLinearClass)
         : lookupIso2768Linear(nominalMm, defaults.isoLinearClass);
 
@@ -345,6 +347,7 @@ export function parseDimensionCallout(
   rawText: string,
   defaults: ToleranceDefaults
 ): ParsedDimension {
+  const hasCommaDecimal = /\d,\d/.test(rawText);
   const normalized = normalizeCalloutText(rawText);
   const singleLine = normalized.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -369,6 +372,8 @@ export function parseDimensionCallout(
     detectedCalloutUnit = 'mm';
   } else if (/\b(in\.?|inch|inches)\b/i.test(singleLine)) {
     detectedCalloutUnit = 'in';
+  } else if (hasCommaDecimal) {
+    detectedCalloutUnit = 'mm';
   }
 
   let working = singleLine;
@@ -396,10 +401,17 @@ export function parseDimensionCallout(
     return base;
   }
 
-  const surfaceRegex = /\b(Ra|Rz|RMS)\s*\d*\.?\d+|\d+\s*(μin|uin|μm|um)\b/i;
-  if (surfaceRegex.test(singleLine)) {
+  const surfaceRegex = /\b(Ra|Rz|RMS)\s*(\d*\.?\d+)|\b(\d*\.?\d+)\s*(RMS|μin|uin|μm|um)\b/i;
+  const surfaceMatch = singleLine.match(surfaceRegex);
+  if (surfaceMatch) {
     base.featureType = 'Surface';
     base.units = /μm|um/i.test(singleLine) ? 'mm' : detectedCalloutUnit;
+    const val = surfaceMatch[2] || surfaceMatch[3];
+    if (val) {
+      base.nominal = val;
+      base.min = '0';
+      base.max = val;
+    }
     return base;
   }
 
@@ -409,6 +421,130 @@ export function parseDimensionCallout(
     base.featureType = 'Thread';
     base.units = /\bM\d+/i.test(working) ? 'mm' : 'in';
     return base;
+  }
+
+  const numPatEarly = '(?:\\d+\\.\\d+|\\.\\d+|\\d+)';
+
+  // ASME Y14.5 Boxed BASIC dimensions: [25.00], Ø[25.00], [Ø25.00], 1.500 BASIC, 45° BASIC
+  // BASIC dimensions are theoretically exact and never inherit title-block tolerances.
+  const boxedBasicMatch = working.match(
+    new RegExp(
+      `^(?:(Ø|DIA\\.?|S?R)\\s*)?\\[\\s*(?:(Ø|DIA\\.?|S?R)\\s*)?(${numPatEarly})\\s*(°|DEG\\.?)?\\s*\\](?:\\s*(?:in\\.?|mm|BASIC|BSC))?(?:\\s|$)`,
+      'i'
+    )
+  );
+  const wordBasicMatch = working.match(
+    new RegExp(
+      `^(?:(Ø|DIA\\.?|S?R)\\s*)?(${numPatEarly})\\s*(°|DEG\\.?)?\\s*(?:BASIC|BSC)\\b`,
+      'i'
+    )
+  );
+  if (boxedBasicMatch || wordBasicMatch) {
+    const prefix = (boxedBasicMatch?.[1] || boxedBasicMatch?.[2] || wordBasicMatch?.[1] || '').toUpperCase();
+    const nomStr = boxedBasicMatch ? boxedBasicMatch[3] : wordBasicMatch![2];
+    const degToken = boxedBasicMatch ? boxedBasicMatch[4] : wordBasicMatch![3];
+    let basicType: FeatureType = 'Linear';
+    let basicUnit: DrawingUnit = detectedCalloutUnit;
+    if (degToken) {
+      basicType = 'Angle';
+      basicUnit = 'deg';
+    } else if (prefix.startsWith('Ø') || prefix.startsWith('DIA')) {
+      basicType = 'Diameter';
+    } else if (prefix === 'R' || prefix === 'SR') {
+      basicType = 'Radius';
+    }
+    return {
+      ...base,
+      featureType: basicType,
+      nominal: nomStr,
+      units: basicUnit,
+    };
+  }
+
+  // Chamfer callouts: "C0.5", "C 1.0 ±0.1", "CHAMFER .030 X 45°", ".030 X 45°", ".030 ±.010 X 45 DEG"
+  const chamferIsoMatch = working.match(
+    new RegExp(
+      `^(?:CHAMFER|CHAM\\.?)\\s+(${numPatEarly})(?:\\s*±\\s*(${numPatEarly}))?(?:\\s*[xX×]\\s*\\d+(?:\\.\\d+)?\\s*(?:°|DEG\\.?))?|^C\\s*(${numPatEarly})(?:\\s*±\\s*(${numPatEarly}))?(?:\\s|$|[^0-9A-Za-z.])`,
+      'i'
+    )
+  );
+  const chamferLegAngleMatch = working.match(
+    new RegExp(
+      `^(?:(?:CHAMFER|CHAM\\.?)\\s+)?(${numPatEarly})(?:\\s*±\\s*(${numPatEarly})|\\s*([+-]\\s*${numPatEarly})\\s*\\/?\\s*([+-]\\s*${numPatEarly}))?\\s*[xX×]\\s*\\d+(?:\\.\\d+)?\\s*(?:°|DEG\\.?)`,
+      'i'
+    )
+  );
+  if (chamferIsoMatch || chamferLegAngleMatch) {
+    const nomStr = chamferIsoMatch
+      ? (chamferIsoMatch[1] || chamferIsoMatch[3])
+      : chamferLegAngleMatch![1];
+    const symTol = chamferIsoMatch
+      ? (chamferIsoMatch[2] || chamferIsoMatch[4])
+      : chamferLegAngleMatch![2];
+    const asym1 = chamferLegAngleMatch?.[3]?.replace(/\s+/g, '');
+    const asym2 = chamferLegAngleMatch?.[4]?.replace(/\s+/g, '');
+
+    if (asym1 && asym2) {
+      const v1 = Number(asym1);
+      const v2 = Number(asym2);
+      const tolPlus = v1 >= v2 ? asym1 : asym2;
+      const tolMinus = v1 >= v2 ? asym2 : asym1;
+      const { min, max } = recalculateMinMax(nomStr, tolPlus, tolMinus);
+      return {
+        ...base,
+        featureType: 'Chamfer',
+        nominal: nomStr,
+        tolPlus,
+        tolMinus,
+        min,
+        max,
+        units: detectedCalloutUnit,
+      };
+    }
+
+    if (symTol) {
+      const { min, max } = recalculateMinMax(nomStr, `+${symTol}`, `-${symTol}`);
+      return {
+        ...base,
+        featureType: 'Chamfer',
+        nominal: nomStr,
+        tolPlus: `+${symTol}`,
+        tolMinus: `-${symTol}`,
+        min,
+        max,
+        units: detectedCalloutUnit,
+      };
+    }
+
+    const nomVal = Number(nomStr);
+    const decimals = countDecimalPlaces(nomStr);
+    const general = lookupGeneralTolerance(
+      nomVal,
+      decimals,
+      'Chamfer',
+      detectedCalloutUnit,
+      defaults
+    );
+    if (general) {
+      const tolStr = formatDimensionNumber(general.tol, general.tolDecimals);
+      const { min, max } = recalculateMinMax(nomStr, `+${tolStr}`, `-${tolStr}`);
+      return {
+        ...base,
+        featureType: 'Chamfer',
+        nominal: nomStr,
+        tolPlus: `+${tolStr}`,
+        tolMinus: `-${tolStr}`,
+        min,
+        max,
+        units: detectedCalloutUnit,
+      };
+    }
+    return {
+      ...base,
+      featureType: 'Chamfer',
+      nominal: nomStr,
+      units: detectedCalloutUnit,
+    };
   }
 
   let featureType: FeatureType = 'Linear';
@@ -570,12 +706,14 @@ export function parseDimensionCallout(
         const decimals = Math.max(countDecimalPlaces(m1[1]), countDecimalPlaces(m2[1]));
         const mid = (lo + hi) / 2;
         const halfSpan = (hi - lo) / 2;
+        const trimmedHalf = formatDimensionNumber(halfSpan, decimals + 1).replace(/0+$/, '');
+        const midDec = Math.min(6, Math.max(decimals, countDecimalPlaces(trimmedHalf)));
         return {
           ...base,
           featureType,
-          nominal: formatDimensionNumber(mid, decimals),
-          tolPlus: `+${formatDimensionNumber(halfSpan, decimals)}`,
-          tolMinus: `-${formatDimensionNumber(halfSpan, decimals)}`,
+          nominal: formatDimensionNumber(mid, midDec),
+          tolPlus: `+${formatDimensionNumber(halfSpan, midDec)}`,
+          tolMinus: `-${formatDimensionNumber(halfSpan, midDec)}`,
           min: formatDimensionNumber(lo, decimals),
           max: formatDimensionNumber(hi, decimals),
           units: detectedCalloutUnit,
@@ -586,6 +724,31 @@ export function parseDimensionCallout(
 
   const isReference = /^\(.*\)$/.test(working) || /\bREF\b/i.test(working);
   const strippedWorking = working.replace(/^\(|\)$/g, '').trim();
+  const prefixUnilateralMatch = strippedWorking.match(
+    new RegExp(`^(MAX|MIN)\\s+(?:(Ø|DIA\\.?|S?R)\\s*)?(${numPat})(?:\\s|$)`, 'i')
+  );
+  if (prefixUnilateralMatch) {
+    const kind = prefixUnilateralMatch[1].toUpperCase();
+    const nomStr = prefixUnilateralMatch[3];
+    if (kind === 'MAX') {
+      return {
+        ...base,
+        featureType,
+        nominal: nomStr,
+        min: '0',
+        max: nomStr,
+        units: detectedCalloutUnit,
+      };
+    }
+    return {
+      ...base,
+      featureType,
+      nominal: nomStr,
+      min: nomStr,
+      units: detectedCalloutUnit,
+    };
+  }
+
   const singleNomRegex = new RegExp(
     `^(${numPat})(?:\\s*(?:in\\.?|mm|MAX|MIN|REF|TYP|THRU|DEEP|DP)?)?(?:\\s|$)`,
     'i'

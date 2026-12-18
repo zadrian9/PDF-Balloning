@@ -179,6 +179,30 @@ export function computeLeaderSegment(
   };
 }
 
+export function computePointLeaderSegment(
+  balloonCenter: { x: number; y: number },
+  balloonRadius: number,
+  targetPoint: { x: number; y: number }
+): LeaderSegment | null {
+  const dx = targetPoint.x - balloonCenter.x;
+  const dy = targetPoint.y - balloonCenter.y;
+  const dist = Math.hypot(dx, dy);
+
+  if (dist <= balloonRadius + 1) {
+    return null;
+  }
+
+  const ux = dx / dist;
+  const uy = dy / dist;
+
+  return {
+    x1: balloonCenter.x + ux * balloonRadius,
+    y1: balloonCenter.y + uy * balloonRadius,
+    x2: targetPoint.x,
+    y2: targetPoint.y,
+  };
+}
+
 /**
  * Computes two wing points for a crisp filled arrowhead pointing at (x2, y2).
  */
@@ -202,6 +226,61 @@ export function computeArrowheadWings(
     { x: baseX + px * headHalfWidth, y: baseY + py * headHalfWidth },
     { x: baseX - px * headHalfWidth, y: baseY - py * headHalfWidth },
   ];
+}
+
+/**
+ * Builds a closed SVG path consisting of outward-bowing quadratic Bezier scallops
+ * tracing the perimeter of a rectangle (x, y, width, height) in y-down space.
+ * Compatible with both DOM <svg><path d=.../> and pdf-lib page.drawSvgPath().
+ */
+export function buildRevisionCloudPath(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  scallopLength = 14
+): string {
+  const w = Math.max(4, width);
+  const h = Math.max(4, height);
+  const step = Math.max(6, Math.min(scallopLength, Math.max(w, h) / 2));
+
+  const edges: Array<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    nx: number;
+    ny: number;
+  }> = [
+    { x0: x, y0: y, x1: x + w, y1: y, nx: 0, ny: -1 }, // top (outward up)
+    { x0: x + w, y0: y, x1: x + w, y1: y + h, nx: 1, ny: 0 }, // right (outward right)
+    { x0: x + w, y0: y + h, x1: x, y1: y + h, nx: 0, ny: 1 }, // bottom (outward down)
+    { x0: x, y0: y + h, x1: x, y1: y, nx: -1, ny: 0 }, // left (outward left)
+  ];
+
+  const parts: string[] = [`M ${x.toFixed(2)} ${y.toFixed(2)}`];
+
+  for (const edge of edges) {
+    const edgeLen = Math.hypot(edge.x1 - edge.x0, edge.y1 - edge.y0);
+    const count = Math.max(1, Math.round(edgeLen / step));
+    const segLen = edgeLen / count;
+    const bulge = Math.min(segLen * 0.58, step * 0.65);
+
+    for (let i = 0; i < count; i++) {
+      const t0 = i / count;
+      const t1 = (i + 1) / count;
+      const sx = edge.x0 + (edge.x1 - edge.x0) * t0;
+      const sy = edge.y0 + (edge.y1 - edge.y0) * t0;
+      const ex = edge.x0 + (edge.x1 - edge.x0) * t1;
+      const ey = edge.y0 + (edge.y1 - edge.y0) * t1;
+      const cx = (sx + ex) / 2 + edge.nx * bulge;
+      const cy = (sy + ey) / 2 + edge.ny * bulge;
+      parts.push(`Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${ex.toFixed(2)} ${ey.toFixed(2)}`);
+    }
+  }
+
+  parts.push('Z');
+  return parts.join(' ');
 }
 
 /**

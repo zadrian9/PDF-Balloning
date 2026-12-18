@@ -20,6 +20,7 @@ export type FeatureType =
   | 'Linear'
   | 'Diameter'
   | 'Radius'
+  | 'Chamfer'
   | 'Angle'
   | 'Thread'
   | 'GD&T'
@@ -30,7 +31,7 @@ export type DrawingUnit = 'in' | 'mm' | 'deg' | '';
 
 export type PrintUnitMode = 'auto' | 'in' | 'mm';
 
-export type ToolMode = 'select' | 'balloon' | 'box' | 'auto-area';
+export type ToolMode = 'select' | 'balloon' | 'box' | 'auto-area' | 'cloud';
 
 export type OcrRotation = 'auto' | 0 | 90 | 270;
 
@@ -54,6 +55,7 @@ export interface BalloonItem {
   x: number; // 0..1 visual top-left
   y: number; // 0..1 visual top-left
   box?: NormalizedRect;
+  leaderTarget?: NormalizedPoint; // Optional manual leader arrowhead anchor (0..1 visual space)
   source: BalloonSource;
   deltaStatus?: BalloonDeltaStatus;
 
@@ -260,6 +262,14 @@ export interface NumberingConfig {
   freezeNumbering: boolean;
 }
 
+export interface RevisionCloud {
+  id: string;
+  page: number; // 1-indexed
+  rect: NormalizedRect; // 0..1 visual top-left bounding box
+  label: string; // Optional rev tag (e.g. "REV C")
+  color: string; // Hex stroke color (default amber/red)
+}
+
 export interface ProjectFileV1 {
   version: 1;
   savedAt: string;
@@ -273,6 +283,7 @@ export interface ProjectFileV1 {
   balloonStyle: BalloonStyle;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
+  revisionClouds?: RevisionCloud[];
 }
 
 export interface StoredSessionRecord {

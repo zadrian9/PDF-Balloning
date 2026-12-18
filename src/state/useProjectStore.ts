@@ -19,11 +19,13 @@ import {
   type FairForm1Data,
   type FairForm2Data,
   type FairHeader,
+  type NormalizedPoint,
   type NormalizedRect,
   type NumberingConfig,
   type OcrRotation,
   type PrintUnitMode,
   type RecentSessionSummary,
+  type RevisionCloud,
   type ShopTemplateConfig,
   type SplitOrientation,
   type SubNumberStyle,
@@ -40,6 +42,7 @@ import {
   computeDrawingZone,
   suggestBalloonPositionForBox,
 } from '../utils/coordinateMath';
+import { mergeCmmRowsIntoBalloons, parseCmmResultsCsv } from '../utils/cmmImport';
 import {
   convertBalloonItemUnits,
   detectPrintUnitsFromText,
@@ -48,6 +51,7 @@ import {
   recalculateMinMax,
 } from '../utils/dimensionParser';
 import {
+  disposePdfDocument,
   extractFullPageVectorText,
   generateSampleEngineeringPdf,
   loadPdfDocument,
@@ -67,6 +71,10 @@ import {
   loadCustomStylePresets,
   saveCustomStylePresets,
 } from '../utils/stylePresets';
+import {
+  applyTitleBlockToFairData,
+  extractTitleBlockMetadata,
+} from '../utils/titleBlockExtractor';
 
 export interface ToastNotice {
   id: number;
@@ -77,6 +85,7 @@ export interface ToastNotice {
 interface HistorySnapshot {
   balloons: BalloonItem[];
   fairHeader: FairHeader;
+  revisionClouds: RevisionCloud[];
 }
 
 const MAX_UNDO_STEPS = 80;
@@ -174,6 +183,7 @@ export function useProjectStore() {
   const [balloonStyle, setBalloonStyle] = useState<BalloonStyle>(DEFAULT_BALLOON_STYLE);
   const [numbering, setNumbering] = useState<NumberingConfig>(DEFAULT_NUMBERING_CONFIG);
   const [balloons, setBalloons] = useState<BalloonItem[]>([]);
+  const [revisionClouds, setRevisionClouds] = useState<RevisionCloud[]>([]);
 
   // Undo / Redo History (80 steps)
   const pastRef = useRef<HistorySnapshot[]>([]);
@@ -185,6 +195,12 @@ export function useProjectStore() {
   balloonsRef.current = balloons;
   const fairHeaderRef = useRef(fairHeader);
   fairHeaderRef.current = fairHeader;
+  const fairForm1Ref = useRef(fairForm1);
+  fairForm1Ref.current = fairForm1;
+  const fairForm2Ref = useRef(fairForm2);
+  fairForm2Ref.current = fairForm2;
+  const revisionCloudsRef = useRef(revisionClouds);
+  revisionCloudsRef.current = revisionClouds;
 
   // IndexedDB crash recovery & recent drawings
   const [recentSessions, setRecentSessions] = useState<RecentSessionSummary[]>([]);
@@ -205,6 +221,7 @@ export function useProjectStore() {
     return 'light';
   });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedCloudId, setSelectedCloudId] = useState<string | null>(null);
   const [isOcrRunning, setIsOcrRunning] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -269,6 +286,7 @@ export function useProjectStore() {
             balloonStyle,
             numbering,
             balloons,
+            revisionClouds,
           },
         });
         setLastAutoSavedAt(savedAt);
@@ -292,6 +310,7 @@ export function useProjectStore() {
       balloonStyle,
       numbering,
       balloons,
+      revisionClouds,
     ]);
 
   const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
@@ -313,6 +332,7 @@ export function useProjectStore() {
     const snapshot: HistorySnapshot = {
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      revisionClouds: revisionCloudsRef.current,
     };
     pastRef.current = [...pastRef.current.slice(-(MAX_UNDO_STEPS - 1)), snapshot];
     futureRef.current = [];
@@ -331,10 +351,15 @@ export function useProjectStore() {
     futureRef.current.push({
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      revisionClouds: revisionCloudsRef.current,
     });
     setBalloons(prev.balloons);
     setFairHeader(prev.fairHeader);
+    setRevisionClouds(prev.revisionClouds);
     setSelectedIds((ids) => ids.filter((id) => prev.balloons.some((b) => b.id === id)));
+    setSelectedCloudId((cid) =>
+      cid && prev.revisionClouds.some((c) => c.id === cid) ? cid : null
+    );
     syncHistoryMeta();
   }, [syncHistoryMeta]);
 
@@ -344,10 +369,15 @@ export function useProjectStore() {
     pastRef.current.push({
       balloons: balloonsRef.current,
       fairHeader: fairHeaderRef.current,
+      revisionClouds: revisionCloudsRef.current,
     });
     setBalloons(next.balloons);
     setFairHeader(next.fairHeader);
+    setRevisionClouds(next.revisionClouds);
     setSelectedIds((ids) => ids.filter((id) => next.balloons.some((b) => b.id === id)));
+    setSelectedCloudId((cid) =>
+      cid && next.revisionClouds.some((c) => c.id === cid) ? cid : null
+    );
     syncHistoryMeta();
   }, [syncHistoryMeta]);
 
@@ -371,7 +401,7 @@ export function useProjectStore() {
           // Retain the prior revision in memory for visual red-vs-cyan diff overlay
           setPreviousPdfDoc((oldPrev) => {
             if (oldPrev && oldPrev !== pdfDoc) {
-              oldPrev.cleanup().catch(() => {});
+              void disposePdfDocument(oldPrev);
             }
             return pdfDoc;
           });
@@ -380,14 +410,14 @@ export function useProjectStore() {
           setPdfDoc(doc);
         } else {
           setPreviousPdfDoc((oldPrev) => {
-            if (oldPrev) oldPrev.cleanup().catch(() => {});
+            if (oldPrev) void disposePdfDocument(oldPrev);
             return null;
           });
           setPreviousFileName('');
           setDiffOverlayEnabled(false);
           setPdfDoc((prev) => {
             if (prev) {
-              prev.cleanup().catch(() => {});
+              void disposePdfDocument(prev);
             }
             return doc;
           });
@@ -436,6 +466,12 @@ export function useProjectStore() {
                 page: Math.min(b.page, doc.numPages),
               }))
             );
+            setRevisionClouds((prev) =>
+              prev.map((c) => ({
+                ...c,
+                page: Math.min(c.page, doc.numPages),
+              }))
+            );
             notify(
               `Swapped revision to "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}). All characteristics preserved.`,
               'success'
@@ -444,18 +480,37 @@ export function useProjectStore() {
         } else {
           clearHistory();
           setBalloons([]);
+          setRevisionClouds([]);
           setSelectedIds([]);
-          if (options.defaultHeader) {
-            setFairHeader({ ...DEFAULT_FAIR_HEADER, ...options.defaultHeader });
-          } else {
-            const stem = name.replace(/\.[^.]+$/, '');
-            setFairHeader({
-              ...DEFAULT_FAIR_HEADER,
-              partNumber: stem,
-            });
+          setSelectedCloudId(null);
+
+          const stem = name.replace(/\.[^.]+$/, '');
+          const baseHeader: FairHeader = options.defaultHeader
+            ? { ...DEFAULT_FAIR_HEADER, ...options.defaultHeader }
+            : { ...DEFAULT_FAIR_HEADER };
+          const extracted = extractTitleBlockMetadata(page1Text, name);
+          const merged = applyTitleBlockToFairData(
+            extracted,
+            {
+              fairHeader: baseHeader,
+              fairForm1: DEFAULT_FAIR_FORM_1,
+              fairForm2: DEFAULT_FAIR_FORM_2,
+            },
+            false
+          );
+          if (!merged.fairHeader.partNumber.trim()) {
+            merged.fairHeader.partNumber = stem;
           }
+          setFairHeader(merged.fairHeader);
+          setFairForm1(merged.fairForm1);
+          setFairForm2(merged.fairForm2);
+
+          const tbSummary =
+            merged.populatedFields.length > 0
+              ? ` · Title block auto-filled (${merged.populatedFields.slice(0, 3).join(', ')})`
+              : '';
           notify(
-            `Loaded "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}) · ${detection.reason}`,
+            `Loaded "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}) · ${detection.reason}${tbSummary}`,
             'success'
           );
         }
@@ -486,7 +541,9 @@ export function useProjectStore() {
           setBalloonStyle(project.balloonStyle);
           if (project.numbering) setNumbering(project.numbering);
           setBalloons(project.balloons);
+          setRevisionClouds(project.revisionClouds ?? []);
           setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
+          setSelectedCloudId(null);
           notify(
             `Loaded project "${file.name}" (${project.balloons.length} characteristics).`,
             'success'
@@ -584,7 +641,9 @@ export function useProjectStore() {
         setBalloonStyle({ ...DEFAULT_BALLOON_STYLE, ...rec.project.balloonStyle });
         setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(rec.project.numbering ?? {}) });
         setBalloons(rec.project.balloons);
+        setRevisionClouds(rec.project.revisionClouds ?? []);
         setSelectedIds(rec.project.balloons[0] ? [rec.project.balloons[0].id] : []);
+        setSelectedCloudId(null);
 
         await loadBytesIntoViewer(rec.pdfBytes, rec.fileName, {
           preserveBalloons: true,
@@ -632,7 +691,9 @@ export function useProjectStore() {
         setBalloonStyle(project.balloonStyle);
         if (project.numbering) setNumbering(project.numbering);
         setBalloons(project.balloons);
+        setRevisionClouds(project.revisionClouds ?? []);
         setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
+        setSelectedCloudId(null);
         notify(
           `Imported "${file.name}" (${project.balloons.length} characteristics).`,
           'success'
@@ -702,13 +763,13 @@ export function useProjectStore() {
           max: '',
           units: tolerances.units,
           inspectionMethod: '',
-          measuredValues: ['', '', ''],
+          measuredValues: Array.from({ length: shopTemplate.sampleCount }, () => ''),
         };
         return [...prev, item];
       });
       setSelectedIds([id]);
     },
-    [currentPage, pushHistorySnapshot, tolerances.units, zoneGrid]
+    [currentPage, pushHistorySnapshot, shopTemplate.sampleCount, tolerances.units, zoneGrid]
   );
 
   const addCapturedBalloon = useCallback(
@@ -746,13 +807,13 @@ export function useProjectStore() {
           max: parsed.max,
           units: parsed.units,
           inspectionMethod: '',
-          measuredValues: ['', '', ''],
+          measuredValues: Array.from({ length: shopTemplate.sampleCount }, () => ''),
         };
         return [...prev, item];
       });
       setSelectedIds([id]);
     },
-    [currentPage, pushHistorySnapshot, tolerances, zoneGrid]
+    [currentPage, pushHistorySnapshot, shopTemplate.sampleCount, tolerances, zoneGrid]
   );
 
   const moveBalloonsByDelta = useCallback(
@@ -896,7 +957,32 @@ export function useProjectStore() {
             next.min = min;
             next.max = max;
           }
+          if (field === 'results') {
+            const arr = [...(next.measuredValues ?? [])];
+            arr[0] = String(value ?? '');
+            next.measuredValues = arr;
+          }
           return next;
+        })
+      );
+    },
+    [pushHistorySnapshot]
+  );
+
+  const updateBalloonMeasuredValue = useCallback(
+    (id: string, sampleIdx: number, value: string) => {
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => {
+          if (b.id !== id) return b;
+          const arr = [...(b.measuredValues ?? [])];
+          while (arr.length <= sampleIdx) arr.push('');
+          arr[sampleIdx] = value;
+          return {
+            ...b,
+            measuredValues: arr,
+            results: sampleIdx === 0 ? value : b.results,
+          };
         })
       );
     },
@@ -971,7 +1057,7 @@ export function useProjectStore() {
         max: '',
         ncrNumber: '',
         comments: '',
-        measuredValues: ['', '', ''],
+        measuredValues: Array.from({ length: shopTemplate.sampleCount }, () => ''),
       };
 
       const nextList = list.map((b) => {
@@ -1073,7 +1159,7 @@ export function useProjectStore() {
         max: '',
         units: tolerances.units,
         inspectionMethod: '',
-        measuredValues: ['', '', ''],
+        measuredValues: Array.from({ length: shopTemplate.sampleCount }, () => ''),
       };
       const next = [...list];
       next.splice(idx + 1, 0, newItem);
@@ -1140,6 +1226,194 @@ export function useProjectStore() {
     [notify, pushHistorySnapshot]
   );
 
+  // Feature 2: On-demand Title-Block Auto-Extractor from loaded PDF
+  const extractTitleBlockFromCurrentPdf = useCallback(
+    async (overwrite = true) => {
+      if (!pdfDoc) {
+        notify('Open a PDF drawing first to extract title-block metadata.', 'warning');
+        return;
+      }
+      try {
+        const page1Text = await extractFullPageVectorText(pdfDoc, 1);
+        if (!page1Text.trim()) {
+          notify('No selectable vector text found on Sheet 1 for title-block extraction.', 'warning');
+          return;
+        }
+        const extracted = extractTitleBlockMetadata(page1Text, fileName);
+        const merged = applyTitleBlockToFairData(
+          extracted,
+          {
+            fairHeader: fairHeaderRef.current,
+            fairForm1: fairForm1Ref.current,
+            fairForm2: fairForm2Ref.current,
+          },
+          overwrite
+        );
+        if (merged.populatedFields.length === 0) {
+          notify('No additional title-block fields were detected on Sheet 1.', 'info');
+          return;
+        }
+        pushHistorySnapshot();
+        setFairHeader(merged.fairHeader);
+        setFairForm1(merged.fairForm1);
+        setFairForm2(merged.fairForm2);
+        notify(
+          `Auto-filled from title block: ${merged.populatedFields.join(', ')}.`,
+          'success'
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to extract title-block metadata.',
+          'error'
+        );
+      }
+    },
+    [fileName, notify, pdfDoc, pushHistorySnapshot]
+  );
+
+  // Feature 3: CMM / Gage CSV Results Import
+  const importCmmCsvFile = useCallback(
+    async (file: File) => {
+      try {
+        if (balloonsRef.current.length === 0) {
+          notify('Create at least one balloon before importing CMM/gage measurements.', 'warning');
+          return;
+        }
+        const rawText = await file.text();
+        const rows = parseCmmResultsCsv(rawText);
+        const summary = mergeCmmRowsIntoBalloons(
+          balloonsRef.current,
+          rows,
+          shopTemplate.sampleCount
+        );
+        if (summary.matchedCharacteristics === 0) {
+          notify(
+            `No rows in "${file.name}" matched existing Characteristic Numbers (checked ${rows.length} rows).`,
+            'warning'
+          );
+          return;
+        }
+        pushHistorySnapshot();
+        setBalloons(summary.updatedBalloons);
+        if (summary.suggestedSampleCount > shopTemplate.sampleCount) {
+          setShopTemplate((prev) => ({ ...prev, sampleCount: summary.suggestedSampleCount }));
+        }
+        const skippedNote = summary.skippedRows > 0 ? ` (${summary.skippedRows} unmatched)` : '';
+        notify(
+          `Imported ${summary.importedMeasurements} reading(s) across ${summary.matchedCharacteristics} characteristic(s)${skippedNote}.`,
+          'success'
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Failed to parse CMM / gage CSV file.',
+          'error'
+        );
+      }
+    },
+    [notify, pushHistorySnapshot, shopTemplate.sampleCount]
+  );
+
+  // Feature 5: Manual Leader Arrowhead & Revision Cloud Markups
+  const setBalloonLeaderTarget = useCallback(
+    (id: string, target: NormalizedPoint | undefined) => {
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                leaderTarget: target
+                  ? { x: clamp01(target.x), y: clamp01(target.y) }
+                  : undefined,
+              }
+            : b
+        )
+      );
+    },
+    [pushHistorySnapshot]
+  );
+
+  const addRevisionCloud = useCallback(
+    (rect: NormalizedRect, label?: string, color = '#DC2626') => {
+      pushHistorySnapshot();
+      const id = makeId('cloud');
+      const revTag =
+        label !== undefined
+          ? label
+          : fairForm1Ref.current.drawingRevisionLevel.trim()
+            ? `REV ${fairForm1Ref.current.drawingRevisionLevel.trim()}`
+            : 'REV';
+      const cloud: RevisionCloud = {
+        id,
+        page: currentPage,
+        rect,
+        label: revTag,
+        color,
+      };
+      setRevisionClouds((prev) => [...prev, cloud]);
+      setSelectedCloudId(id);
+      setSelectedIds([]);
+      notify(`Added revision cloud (${revTag}).`, 'info');
+    },
+    [currentPage, notify, pushHistorySnapshot]
+  );
+
+  const updateRevisionCloud = useCallback(
+    (id: string, patch: Partial<Pick<RevisionCloud, 'label' | 'color' | 'rect'>>) => {
+      pushHistorySnapshot();
+      setRevisionClouds((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, ...patch } : c))
+      );
+    },
+    [pushHistorySnapshot]
+  );
+
+  const deleteRevisionCloud = useCallback(
+    (id: string) => {
+      pushHistorySnapshot();
+      setRevisionClouds((prev) => prev.filter((c) => c.id !== id));
+      setSelectedCloudId((prev) => (prev === id ? null : prev));
+    },
+    [pushHistorySnapshot]
+  );
+
+  // Feature 6: Inline Requirement Re-parse button
+  const reparseBalloonRequirement = useCallback(
+    (id: string) => {
+      const target = balloonsRef.current.find((b) => b.id === id);
+      if (!target) return;
+      if (!target.requirement.trim()) {
+        notify('Enter a requirement callout before re-parsing.', 'info');
+        return;
+      }
+      pushHistorySnapshot();
+      const parsed = parseDimensionCallout(target.requirement, tolerances);
+      setBalloons((prev) =>
+        prev.map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                requirement: parsed.requirement,
+                qty: parsed.qty,
+                featureType: parsed.featureType,
+                nominal: parsed.nominal,
+                tolPlus: parsed.tolPlus,
+                tolMinus: parsed.tolMinus,
+                min: parsed.min,
+                max: parsed.max,
+                units: parsed.units,
+              }
+            : b
+        )
+      );
+      notify(
+        `Re-parsed #${target.charNo} → ${parsed.featureType}${parsed.nominal ? ` (${parsed.nominal})` : ''}.`,
+        'success'
+      );
+    },
+    [notify, pushHistorySnapshot, tolerances]
+  );
+
   const setUnitPreference = useCallback((pref: PrintUnitMode) => {
     setTolerances((prev) => {
       const nextUnits: 'in' | 'mm' =
@@ -1161,7 +1435,7 @@ export function useProjectStore() {
   const clearDiffOverlay = useCallback(() => {
     setDiffOverlayEnabled(false);
     setPreviousPdfDoc((oldPrev) => {
-      if (oldPrev) oldPrev.cleanup().catch(() => {});
+      if (oldPrev) void disposePdfDocument(oldPrev);
       return null;
     });
     setPreviousFileName('');
@@ -1365,6 +1639,7 @@ export function useProjectStore() {
     numbering,
     setNumbering,
     balloons,
+    revisionClouds,
 
     // Undo / Redo
     canUndo: historyMeta.canUndo,
@@ -1398,6 +1673,8 @@ export function useProjectStore() {
     selectedIds,
     setSelectedId,
     setSelectedIds,
+    selectedCloudId,
+    setSelectedCloudId,
     toggleSelectId,
     selectBalloonAndFocusPage,
     isOcrRunning,
@@ -1412,6 +1689,8 @@ export function useProjectStore() {
     swapPdfRevision,
     loadSampleDrawing,
     loadProjectJsonFile,
+    extractTitleBlockFromCurrentPdf,
+    importCmmCsvFile,
     addManualBalloon,
     addCapturedBalloon,
     moveBalloon,
@@ -1419,8 +1698,14 @@ export function useProjectStore() {
     alignSelectedBalloons,
     distributeSelectedBalloons,
     updateBalloonBox,
+    setBalloonLeaderTarget,
+    addRevisionCloud,
+    updateRevisionCloud,
+    deleteRevisionCloud,
     applyReReadText,
+    reparseBalloonRequirement,
     updateBalloonField,
+    updateBalloonMeasuredValue,
     deleteBalloon,
     deleteBalloons,
     renumberBalloons,

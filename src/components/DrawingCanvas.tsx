@@ -16,6 +16,7 @@ import {
   AlignVerticalSpaceAround,
   Check,
   Clock,
+  Cloud,
   Eye,
   EyeOff,
   FileUp,
@@ -23,6 +24,7 @@ import {
   Group,
   Layers,
   Loader2,
+  MoveUpRight,
   RotateCcw,
   ScanSearch,
   ShieldCheck,
@@ -43,16 +45,19 @@ import type {
   NormalizedRect,
   OcrRotation,
   RecentSessionSummary,
+  RevisionCloud,
   ToleranceDefaults,
   ToolMode,
   ZoneGridConfig,
 } from '../types';
 import { runAutoBalloonDetection } from '../utils/autoBalloon';
 import {
+  buildRevisionCloudPath,
   clamp01,
   computeArrowheadWings,
   computeDrawingZone,
   computeLeaderSegment,
+  computePointLeaderSegment,
   getBalloonShapeVertices,
   normalizeRect,
 } from '../utils/coordinateMath';
@@ -67,6 +72,7 @@ import {
 export interface DrawingCanvasHandle {
   fitWidth: () => void;
   fitPage: () => void;
+  focusBalloon: (balloonId: string) => void;
   reReadSelectedBalloon: () => Promise<void>;
   runAutoDetectPage: () => Promise<void>;
 }
@@ -80,9 +86,11 @@ interface DrawingCanvasProps {
   ocrRotation: OcrRotation;
   tolerances: ToleranceDefaults;
   balloons: BalloonItem[];
+  revisionClouds: RevisionCloud[];
   balloonStyle: BalloonStyle;
   zoneGrid: ZoneGridConfig;
   selectedIds: string[];
+  selectedCloudId: string | null;
   isLoadingDoc: boolean;
   isOcrRunning: boolean;
   previousPdfDoc: PdfDocumentProxy | null;
@@ -108,6 +116,7 @@ interface DrawingCanvasProps {
   onClearRecentSessions: () => void;
   onSetOcrRunning: (running: boolean) => void;
   onSelectSingle: (id: string | null) => void;
+  onSelectCloud: (id: string | null) => void;
   onToggleSelect: (id: string) => void;
   onSetSelection: (ids: string[]) => void;
   onAddManualBalloon: (nx: number, ny: number) => void;
@@ -118,6 +127,13 @@ interface DrawingCanvasProps {
   onGroupSelected: () => void;
   onAddSubBalloon: (parentId: string) => void;
   onUpdateBalloonBox: (id: string, box: NormalizedRect) => void;
+  onSetBalloonLeaderTarget: (id: string, target: NormalizedPoint | undefined) => void;
+  onAddRevisionCloud: (rect: NormalizedRect) => void;
+  onUpdateRevisionCloud: (
+    id: string,
+    patch: Partial<Pick<RevisionCloud, 'label' | 'color' | 'rect'>>
+  ) => void;
+  onDeleteRevisionCloud: (id: string) => void;
   onApplyReReadText: (id: string, text: string, source: BalloonSource) => void;
   onOpenFile: (file: File) => void;
   onLoadSample: () => void;
@@ -160,9 +176,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ocrRotation,
       tolerances,
       balloons,
+      revisionClouds,
       balloonStyle,
       zoneGrid,
       selectedIds,
+      selectedCloudId,
       isLoadingDoc,
       isOcrRunning,
       previousPdfDoc,
@@ -188,6 +206,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       onClearRecentSessions,
       onSetOcrRunning,
       onSelectSingle,
+      onSelectCloud,
       onToggleSelect,
       onSetSelection,
       onAddManualBalloon,
@@ -198,6 +217,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       onGroupSelected,
       onAddSubBalloon,
       onUpdateBalloonBox,
+      onSetBalloonLeaderTarget,
+      onAddRevisionCloud,
+      onUpdateRevisionCloud,
+      onDeleteRevisionCloud,
       onApplyReReadText,
       onOpenFile,
       onLoadSample,
@@ -233,6 +256,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       viewportOffsetY: number;
     } | null>(null);
 
+    // Pending balloon ID to center in viewport after page render
+    const pendingFocusBalloonIdRef = useRef<string | null>(null);
+
     // Live rubber-band box capture OR select marquee state
     const [draftBoxStart, setDraftBoxStart] = useState<NormalizedPoint | null>(null);
     const [draftBoxEnd, setDraftBoxEnd] = useState<NormalizedPoint | null>(null);
@@ -252,6 +278,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       liveBox: NormalizedRect;
     } | null>(null);
 
+    // Live manual leader arrowhead drag state
+    const [dragLeaderState, setDragLeaderState] = useState<{
+      balloonId: string;
+      liveTarget: NormalizedPoint;
+    } | null>(null);
+
     // Live cursor zone readout
     const [cursorZone, setCursorZone] = useState<string>('');
 
@@ -259,6 +291,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const pageBalloons = useMemo(
       () => balloons.filter((b) => b.page === currentPage),
       [balloons, currentPage]
+    );
+    const pageClouds = useMemo(
+      () => revisionClouds.filter((c) => c.page === currentPage),
+      [revisionClouds, currentPage]
+    );
+    const selectedCloud = useMemo(
+      () => pageClouds.find((c) => c.id === selectedCloudId) ?? null,
+      [pageClouds, selectedCloudId]
     );
     const selectedOnPage = useMemo(
       () => pageBalloons.filter((b) => selectedIdSet.has(b.id)),
@@ -286,6 +326,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           setMarqueeEnd(null);
           setDragBalloonIds(null);
           setResizeState(null);
+          setDragLeaderState(null);
         }
       };
       const onKeyUp = (e: KeyboardEvent) => {
@@ -340,15 +381,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       };
     }, [pdfDoc, currentPage, zoom, onNotify]);
 
+    const hasMatchingPrevPage = Boolean(
+      previousPdfDoc && currentPage <= previousPdfDoc.numPages
+    );
+
     // Render previous revision canvas underneath/overlaid when visual diff is active
     useEffect(() => {
       const prevCanvas = prevCanvasRef.current;
-      if (!previousPdfDoc || !diffOverlayEnabled || !prevCanvas) return;
+      if (!previousPdfDoc || !diffOverlayEnabled || !hasMatchingPrevPage || !prevCanvas) return;
 
-      const prevPage = Math.min(currentPage, previousPdfDoc.numPages);
       const token: { cancelled: boolean; cancel?: () => void } = { cancelled: false };
 
-      renderPdfPageToCanvas(previousPdfDoc, prevPage, zoom, prevCanvas, token).catch(() => {
+      renderPdfPageToCanvas(previousPdfDoc, currentPage, zoom, prevCanvas, token).catch(() => {
         // Ignore cancelled diff render errors
       });
 
@@ -356,7 +400,51 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         token.cancelled = true;
         token.cancel?.();
       };
-    }, [previousPdfDoc, diffOverlayEnabled, currentPage, zoom]);
+    }, [previousPdfDoc, diffOverlayEnabled, hasMatchingPrevPage, currentPage, zoom]);
+
+    const scrollBalloonIntoCenter = useCallback(
+      (balloon: BalloonItem, pageMetrics: RenderedPageMetrics) => {
+        const scroller = scrollContainerRef.current;
+        const stage = stageRef.current;
+        if (!scroller || !stage) return;
+
+        const scrollerRect = scroller.getBoundingClientRect();
+        const stageRect = stage.getBoundingClientRect();
+        const stageLeftInContent = stageRect.left - scrollerRect.left + scroller.scrollLeft;
+        const stageTopInContent = stageRect.top - scrollerRect.top + scroller.scrollTop;
+
+        const targetX = stageLeftInContent + balloon.x * pageMetrics.cssWidth;
+        const targetY = stageTopInContent + balloon.y * pageMetrics.cssHeight;
+
+        const padX = Math.min(80, scroller.clientWidth * 0.2);
+        const padY = Math.min(80, scroller.clientHeight * 0.2);
+        const visibleX =
+          targetX >= scroller.scrollLeft + padX &&
+          targetX <= scroller.scrollLeft + scroller.clientWidth - padX;
+        const visibleY =
+          targetY >= scroller.scrollTop + padY &&
+          targetY <= scroller.scrollTop + scroller.clientHeight - padY;
+
+        if (!visibleX || !visibleY) {
+          scroller.scrollTo({
+            left: Math.max(0, targetX - scroller.clientWidth / 2),
+            top: Math.max(0, targetY - scroller.clientHeight / 2),
+            behavior: 'smooth',
+          });
+        }
+      },
+      []
+    );
+
+    // Complete deferred focus-balloon scroll once a page switch finishes rendering
+    useEffect(() => {
+      const pendingId = pendingFocusBalloonIdRef.current;
+      if (!pendingId || !metrics) return;
+      const target = balloons.find((b) => b.id === pendingId);
+      if (!target || target.page !== currentPage) return;
+      pendingFocusBalloonIdRef.current = null;
+      requestAnimationFrame(() => scrollBalloonIntoCenter(target, metrics));
+    }, [balloons, currentPage, metrics, scrollBalloonIntoCenter]);
 
     // Apply cursor-centered scroll offset right after zoom metrics settle
     useEffect(() => {
@@ -548,10 +636,27 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           );
           onChangeZoom(next);
         },
+        focusBalloon: (balloonId: string) => {
+          const target = balloons.find((b) => b.id === balloonId);
+          if (!target) return;
+          if (target.page === currentPage && metrics) {
+            scrollBalloonIntoCenter(target, metrics);
+          } else {
+            pendingFocusBalloonIdRef.current = balloonId;
+          }
+        },
         reReadSelectedBalloon,
         runAutoDetectPage,
       }),
-      [metrics, onChangeZoom, reReadSelectedBalloon, runAutoDetectPage]
+      [
+        balloons,
+        currentPage,
+        metrics,
+        onChangeZoom,
+        reReadSelectedBalloon,
+        runAutoDetectPage,
+        scrollBalloonIntoCenter,
+      ]
     );
 
     const clientToNormalized = useCallback(
@@ -611,11 +716,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!pt) return;
 
       if (tool === 'balloon') {
+        onSelectCloud(null);
         onAddManualBalloon(pt.x, pt.y);
         return;
       }
 
-      if (tool === 'box' || tool === 'auto-area') {
+      if (tool === 'box' || tool === 'auto-area' || tool === 'cloud') {
+        onSelectCloud(null);
         e.currentTarget.setPointerCapture(e.pointerId);
         setDraftBoxStart(pt);
         setDraftBoxEnd(pt);
@@ -626,6 +733,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         e.currentTarget.setPointerCapture(e.pointerId);
         setMarqueeStart(pt);
         setMarqueeEnd(pt);
+        onSelectCloud(null);
         if (!e.shiftKey) {
           onSelectSingle(null);
         }
@@ -638,6 +746,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ) => {
       if (e.button !== 0 || isSpaceDown) return;
       e.stopPropagation();
+      onSelectCloud(null);
 
       if (e.shiftKey) {
         onToggleSelect(balloon.id);
@@ -659,6 +768,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         setDragBalloonIds(idsToDrag);
         setDragDelta({ dx: 0, dy: 0 });
       }
+    };
+
+    const handleLeaderTipDown = (
+      e: React.PointerEvent<SVGElement>,
+      balloon: BalloonItem
+    ) => {
+      if (e.button !== 0 || isSpaceDown || !balloon.leaderTarget) return;
+      e.stopPropagation();
+      const svg = e.currentTarget.ownerSVGElement;
+      if (svg) svg.setPointerCapture(e.pointerId);
+      setDragLeaderState({
+        balloonId: balloon.id,
+        liveTarget: balloon.leaderTarget,
+      });
     };
 
     const handleCornerResizeDown = (
@@ -684,6 +807,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!pt) return;
 
       setCursorZone(computeDrawingZone(pt.x, pt.y, currentPage, zoneGrid));
+
+      if (dragLeaderState) {
+        setDragLeaderState((prev) => (prev ? { ...prev, liveTarget: pt } : null));
+        return;
+      }
 
       if (resizeState) {
         const { origBox, corner } = resizeState;
@@ -734,6 +862,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     };
 
     const handleStagePointerUp = async (e: React.PointerEvent<SVGSVGElement>) => {
+      if (dragLeaderState) {
+        const { balloonId, liveTarget } = dragLeaderState;
+        setDragLeaderState(null);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+        onSetBalloonLeaderTarget(balloonId, liveTarget);
+        return;
+      }
+
       if (resizeState) {
         const { balloonId, liveBox } = resizeState;
         setResizeState(null);
@@ -808,6 +948,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           return;
         }
 
+        if (tool === 'cloud') {
+          onAddRevisionCloud(box);
+          return;
+        }
+
         if (tool === 'auto-area') {
           await runAutoDetect(box);
           return;
@@ -841,14 +986,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? 'cursor-grabbing'
       : isSpaceDown
         ? 'cursor-grab'
-        : tool === 'box' || tool === 'balloon' || tool === 'auto-area'
+        : tool === 'box' || tool === 'balloon' || tool === 'auto-area' || tool === 'cloud'
           ? 'cursor-crosshair'
-          : dragBalloonIds
+          : dragBalloonIds || dragLeaderState
             ? 'cursor-grabbing'
             : 'cursor-default';
 
     const singleSelectedWithBox =
       selectedOnPage.length === 1 && selectedOnPage[0].box ? selectedOnPage[0] : null;
+    const singleSelectedManual =
+      selectedOnPage.length === 1 && !selectedOnPage[0].box ? selectedOnPage[0] : null;
 
     return (
       <div
@@ -945,6 +1092,38 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                       <span>Re-read Text/OCR</span>
                     </button>
                   )}
+                  {singleSelectedManual && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (singleSelectedManual.leaderTarget) {
+                          onSetBalloonLeaderTarget(singleSelectedManual.id, undefined);
+                        } else {
+                          const tx =
+                            singleSelectedManual.x > 0.1
+                              ? singleSelectedManual.x - 0.045
+                              : singleSelectedManual.x + 0.045;
+                          const ty =
+                            singleSelectedManual.y < 0.9
+                              ? singleSelectedManual.y + 0.045
+                              : singleSelectedManual.y - 0.045;
+                          onSetBalloonLeaderTarget(singleSelectedManual.id, {
+                            x: clamp01(tx),
+                            y: clamp01(ty),
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 h-6 px-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title={
+                        singleSelectedManual.leaderTarget
+                          ? 'Remove manual leader arrowhead'
+                          : 'Attach draggable leader arrowhead pointing to a feature'
+                      }
+                    >
+                      <MoveUpRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>{singleSelectedManual.leaderTarget ? 'Remove Leader' : 'Add Leader'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onAddSubBalloon(selectedOnPage[0].id)}
@@ -1037,6 +1216,51 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           </div>
         )}
 
+        {/* Contextual Revision Cloud Editor Bar */}
+        {pdfDoc && selectedCloud && (
+          <div className="sticky top-2.5 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
+            <div className="pointer-events-auto inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-white/95 dark:bg-[#111827]/95 border border-slate-200 dark:border-slate-700 shadow-md text-xs">
+              <Cloud className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+              <span className="font-medium text-slate-700 dark:text-slate-200">Rev Cloud</span>
+              <input
+                type="text"
+                value={selectedCloud.label}
+                onChange={(e) =>
+                  onUpdateRevisionCloud(selectedCloud.id, { label: e.target.value })
+                }
+                placeholder="REV C"
+                aria-label="Revision cloud label"
+                className="h-6 w-24 px-1.5 text-xs font-mono rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+              />
+              <div className="flex items-center gap-1">
+                {['#DC2626', '#D97706', '#2563EB', '#059669'].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onUpdateRevisionCloud(selectedCloud.id, { color: hex })}
+                    aria-label={`Set revision cloud color ${hex}`}
+                    className={`w-4 h-4 rounded-xs border cursor-pointer ${
+                      selectedCloud.color === hex
+                        ? 'ring-2 ring-offset-1 ring-blue-500 border-white'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => onDeleteRevisionCloud(selectedCloud.id)}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                title="Delete revision cloud (Delete)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Active OCR / Auto-Detect Progress Banner */}
         {(isOcrRunning || isAutoDetecting) && (
           <div className="sticky top-12 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
@@ -1066,19 +1290,29 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                 <span className="w-2.5 h-2.5 rounded-xs bg-cyan-500 inline-block" />
                 Current
               </span>
+              {!hasMatchingPrevPage && (
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                  No Sheet {currentPage} in previous rev
+                </span>
+              )}
               <button
                 type="button"
+                disabled={!hasMatchingPrevPage}
                 onClick={onToggleDiffOverlay}
-                className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-medium border cursor-pointer ${
-                  diffOverlayEnabled
+                className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-medium border disabled:opacity-45 cursor-pointer ${
+                  diffOverlayEnabled && hasMatchingPrevPage
                     ? 'bg-blue-600 text-white border-blue-600'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                 }`}
               >
-                {diffOverlayEnabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                <span>{diffOverlayEnabled ? 'Overlay ON' : 'Overlay OFF'}</span>
+                {diffOverlayEnabled && hasMatchingPrevPage ? (
+                  <Eye className="w-3 h-3" />
+                ) : (
+                  <EyeOff className="w-3 h-3" />
+                )}
+                <span>{diffOverlayEnabled && hasMatchingPrevPage ? 'Overlay ON' : 'Overlay OFF'}</span>
               </button>
-              {diffOverlayEnabled && (
+              {diffOverlayEnabled && hasMatchingPrevPage && (
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                   <span>Opacity</span>
                   <input
@@ -1258,7 +1492,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
               {/* Current revision canvas (tinted cyan when visual diff overlay is active) */}
               <div className="relative isolate w-full h-full">
                 <canvas ref={canvasRef} className="block" />
-                {previousPdfDoc && diffOverlayEnabled && (
+                {previousPdfDoc && diffOverlayEnabled && hasMatchingPrevPage && (
                   <div
                     className="absolute inset-0 pointer-events-none"
                     style={{ backgroundColor: '#06B6D4', mixBlendMode: 'screen' }}
@@ -1267,9 +1501,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
               </div>
 
               {/* Previous revision canvas (tinted red and multiplied over current for crisp visual diff) */}
-              {previousPdfDoc && diffOverlayEnabled && (
+              {previousPdfDoc && diffOverlayEnabled && hasMatchingPrevPage && (
                 <div
-                  className="absolute inset-0 pointer-events-none isolate"
+                  className="absolute inset-0 pointer-events-none isolate overflow-hidden"
                   style={{ mixBlendMode: 'multiply', opacity: diffOpacity }}
                 >
                   <canvas ref={prevCanvasRef} className="block" />
@@ -1291,6 +1525,53 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                   onPointerUp={handleStagePointerUp}
                   onPointerLeave={() => setCursorZone('')}
                 >
+                  {/* Scalloped Revision Cloud Markups */}
+                  {pageClouds.map((cloud) => {
+                    const rx = cloud.rect.x * metrics.cssWidth;
+                    const ry = cloud.rect.y * metrics.cssHeight;
+                    const rw = cloud.rect.w * metrics.cssWidth;
+                    const rh = cloud.rect.h * metrics.cssHeight;
+                    const isCloudSel = cloud.id === selectedCloudId;
+                    const scallop = Math.max(10, Math.min(20, Math.min(rw, rh) * 0.25)) * Math.max(0.85, zoom * 0.9);
+                    const cloudPath = buildRevisionCloudPath(rx, ry, rw, rh, scallop);
+                    const strokeColor = cloud.color || '#DC2626';
+
+                    return (
+                      <g
+                        key={cloud.id}
+                        className="cursor-pointer"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || isSpaceDown) return;
+                          e.stopPropagation();
+                          onSelectSingle(null);
+                          onSelectCloud(cloud.id);
+                        }}
+                      >
+                        <path
+                          d={cloudPath}
+                          fill={strokeColor}
+                          fillOpacity={isCloudSel ? 0.1 : 0.04}
+                          stroke={isCloudSel ? '#2563EB' : strokeColor}
+                          strokeWidth={Math.max(1.6, 1.8 * zoom)}
+                          strokeLinejoin="round"
+                        />
+                        {cloud.label.trim() && (
+                          <text
+                            x={rx + rw + 4}
+                            y={Math.max(12, ry - 4)}
+                            fill={isCloudSel ? '#2563EB' : strokeColor}
+                            fontSize={Math.max(10, 11 * zoom)}
+                            fontWeight={700}
+                            fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                            className="select-none"
+                          >
+                            {cloud.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+
                   {pageBalloons.map((b) => {
                     const isSelected = selectedIdSet.has(b.id);
                     const isDraggingThis = Boolean(dragBalloonIds?.includes(b.id));
@@ -1315,9 +1596,31 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                         }
                       : null;
 
+                    const effectiveLeaderTarget =
+                      !boxPx
+                        ? dragLeaderState && dragLeaderState.balloonId === b.id
+                          ? dragLeaderState.liveTarget
+                          : b.leaderTarget
+                        : undefined;
+
+                    const manualTargetPx = effectiveLeaderTarget
+                      ? {
+                          x: effectiveLeaderTarget.x * metrics.cssWidth,
+                          y: effectiveLeaderTarget.y * metrics.cssHeight,
+                        }
+                      : null;
+
                     const leader =
-                      boxPx && balloonStyle.leaderStyle !== 'none'
-                        ? computeLeaderSegment({ x: cx, y: cy }, scaledRadius, boxPx)
+                      balloonStyle.leaderStyle !== 'none'
+                        ? boxPx
+                          ? computeLeaderSegment({ x: cx, y: cy }, scaledRadius, boxPx)
+                          : manualTargetPx
+                            ? computePointLeaderSegment(
+                                { x: cx, y: cy },
+                                scaledRadius,
+                                manualTargetPx
+                              )
+                            : null
                         : null;
 
                     const arrowWings =
@@ -1346,6 +1649,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                       isSelected &&
                       selectedOnPage.length === 1 &&
                       Boolean(boxPx);
+
+                    const showLeaderHandle =
+                      isSelected && selectedOnPage.length === 1 && Boolean(manualTargetPx);
 
                     const deltaColor = getDeltaColor(b.deltaStatus);
                     const effStroke = deltaColor ?? balloonStyle.strokeColor;
@@ -1399,7 +1705,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                           </>
                         )}
 
-                        {/* Perimeter-anchored Leader Line + Optional Arrowhead */}
+                        {/* Perimeter-anchored or Manual Leader Line + Optional Arrowhead */}
                         {leader && (
                           <>
                             <line
@@ -1421,6 +1727,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                               />
                             )}
                           </>
+                        )}
+
+                        {/* Draggable Manual Leader Tip Handle */}
+                        {showLeaderHandle && manualTargetPx && (
+                          <polygon
+                            points={`${manualTargetPx.x},${manualTargetPx.y - 6} ${manualTargetPx.x + 6},${manualTargetPx.y} ${manualTargetPx.x},${manualTargetPx.y + 6} ${manualTargetPx.x - 6},${manualTargetPx.y}`}
+                            fill="#FFFFFF"
+                            stroke="#2563EB"
+                            strokeWidth={1.75}
+                            className="cursor-move"
+                            onPointerDown={(e) => handleLeaderTipDown(e, b)}
+                          >
+                            <title>Drag leader arrowhead tip to point at feature</title>
+                          </polygon>
                         )}
 
                         {/* Draggable Balloon Shape */}
@@ -1543,21 +1863,38 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                     );
                   })}
 
-                  {/* Active Rubber-Band Box Capture / Auto-Area Preview */}
-                  {draftRect && (
-                    <rect
-                      x={draftRect.x * metrics.cssWidth}
-                      y={draftRect.y * metrics.cssHeight}
-                      width={draftRect.w * metrics.cssWidth}
-                      height={draftRect.h * metrics.cssHeight}
-                      fill={tool === 'auto-area' ? '#059669' : '#2563EB'}
-                      fillOpacity={0.12}
-                      stroke={tool === 'auto-area' ? '#059669' : '#2563EB'}
-                      strokeWidth={1.5}
-                      strokeDasharray="4 3"
-                      className="pointer-events-none"
-                    />
-                  )}
+                  {/* Active Rubber-Band Box Capture / Auto-Area / Revision Cloud Preview */}
+                  {draftRect &&
+                    (tool === 'cloud' ? (
+                      <path
+                        d={buildRevisionCloudPath(
+                          draftRect.x * metrics.cssWidth,
+                          draftRect.y * metrics.cssHeight,
+                          draftRect.w * metrics.cssWidth,
+                          draftRect.h * metrics.cssHeight,
+                          14
+                        )}
+                        fill="#DC2626"
+                        fillOpacity={0.08}
+                        stroke="#DC2626"
+                        strokeWidth={1.6}
+                        strokeDasharray="4 3"
+                        className="pointer-events-none"
+                      />
+                    ) : (
+                      <rect
+                        x={draftRect.x * metrics.cssWidth}
+                        y={draftRect.y * metrics.cssHeight}
+                        width={draftRect.w * metrics.cssWidth}
+                        height={draftRect.h * metrics.cssHeight}
+                        fill={tool === 'auto-area' ? '#059669' : '#2563EB'}
+                        fillOpacity={0.12}
+                        stroke={tool === 'auto-area' ? '#059669' : '#2563EB'}
+                        strokeWidth={1.5}
+                        strokeDasharray="4 3"
+                        className="pointer-events-none"
+                      />
+                    ))}
 
                   {/* Active Select Marquee Preview */}
                   {marqueeRect && (

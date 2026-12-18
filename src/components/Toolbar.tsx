@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Cloud,
   Columns2,
   Download,
   FileSpreadsheet,
@@ -11,11 +12,13 @@ import {
   FolderArchive,
   FolderOpen,
   GitCompareArrows,
+  HelpCircle,
   Loader2,
   Maximize2,
   Moon,
   MousePointer2,
   MoveHorizontal,
+  PanelLeft,
   PlusCircle,
   Redo2,
   RefreshCw,
@@ -84,6 +87,9 @@ interface ToolbarProps {
   onExportShopSheet: () => void;
   onExportCsv: () => void;
   onOpenSettings: () => void;
+  showThumbnails: boolean;
+  onToggleThumbnails: () => void;
+  onOpenShortcuts: () => void;
 }
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
@@ -132,6 +138,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onExportShopSheet,
   onExportCsv,
   onOpenSettings,
+  showThumbnails,
+  onToggleThumbnails,
+  onOpenShortcuts,
 }) => {
   const openInputRef = useRef<HTMLInputElement>(null);
   const swapInputRef = useRef<HTMLInputElement>(null);
@@ -362,6 +371,19 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <ScanSearch className="w-3.5 h-3.5" />
             <span>Auto Area</span>
           </button>
+          <button
+            type="button"
+            onClick={() => onChangeTool('cloud')}
+            className={`inline-flex items-center gap-1.5 h-7 px-2 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tool === 'cloud'
+                ? 'bg-red-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+            title="Drag scalloped Revision Cloud around drawing changes (R)"
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Cloud</span>
+          </button>
         </div>
 
         {hasDocument && (
@@ -405,9 +427,22 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           </select>
         </div>
 
-        {/* Sheet Navigation */}
+        {/* Sheet Navigation + Thumbnail Drawer Toggle */}
         {hasDocument && (
           <div className="inline-flex items-center gap-0.5 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleThumbnails}
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors cursor-pointer ${
+                showThumbnails
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Toggle multi-sheet thumbnail sidebar"
+              aria-label="Toggle sheet thumbnails"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => onChangePage(Math.max(1, currentPage - 1))}
@@ -542,6 +577,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           ) : (
             <Rows2 className="w-4 h-4" />
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+          title="Keyboard shortcuts (?)"
+          aria-label="Keyboard shortcuts"
+        >
+          <HelpCircle className="w-4 h-4" />
         </button>
 
         <button

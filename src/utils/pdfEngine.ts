@@ -54,6 +54,24 @@ export async function loadPdfDocument(originalBytes: Uint8Array): Promise<PdfDoc
 }
 
 /**
+ * Safely releases cached pages, operator lists, and worker transport memory
+ * when a PDF document is replaced or closed.
+ */
+export async function disposePdfDocument(doc: PdfDocumentProxy | null | undefined): Promise<void> {
+  if (!doc) return;
+  try {
+    const maybeDestroy = (doc as unknown as { destroy?: () => Promise<void> }).destroy;
+    if (typeof maybeDestroy === 'function') {
+      await maybeDestroy.call(doc);
+    } else {
+      await doc.cleanup();
+    }
+  } catch {
+    // Ignore disposal errors on already-terminated workers
+  }
+}
+
+/**
  * Wraps a raster image file (PNG, JPG, WebP, etc.) into a 1-page PDF via pdf-lib
  * so the entire viewing, zone, and vector PDF export pipeline remains unified.
  */

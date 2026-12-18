@@ -3,14 +3,42 @@ import type { NormalizedRect, OcrRotation } from '../types';
 
 let workerPromise: Promise<Worker> | null = null;
 
+/**
+ * Resolves the self-hosted `./ocr/` directory relative to the current app URL so
+ * both root deployments and GitHub Pages `/<repo>/` subpaths load worker, WASM
+ * core, and `eng.traineddata.gz` 100% locally with zero external CDN requests.
+ */
+export function resolveLocalOcrPaths(baseHref?: string): {
+  workerPath: string;
+  corePath: string;
+  langPath: string;
+} {
+  const originBase =
+    baseHref ??
+    (typeof window !== 'undefined' ? window.location.href : 'http://localhost/');
+  const ocrDirUrl = new URL('./ocr/', originBase).href.replace(/\/$/, '');
+  return {
+    workerPath: `${ocrDirUrl}/worker.min.js`,
+    corePath: ocrDirUrl,
+    langPath: ocrDirUrl,
+  };
+}
+
 async function getOcrWorker(): Promise<Worker> {
   if (!workerPromise) {
     workerPromise = (async () => {
       const { createWorker } = await import('tesseract.js');
-      const worker = await createWorker('eng');
+      const { workerPath, corePath, langPath } = resolveLocalOcrPaths();
+      const worker = await createWorker('eng', 1, {
+        workerPath,
+        corePath,
+        langPath,
+        workerBlobURL: false,
+        gzip: true,
+      });
       await worker.setParameters({
         tessedit_char_whitelist:
-          '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-/±°Ø∅⌀()[]×: ',
+          '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-/±°Ø∅⌀()[]×,: ',
       });
       return worker;
     })();

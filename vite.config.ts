@@ -19,6 +19,11 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'ocr/worker.min.js',
+          'ocr/eng.traineddata.gz',
+          'ocr/tesseract-core-lstm.wasm.js',
+          'ocr/tesseract-core-simd-lstm.wasm.js',
+          'ocr/tesseract-core-relaxedsimd-lstm.wasm.js',
         ],
         manifest: {
           id: './',
@@ -53,8 +58,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
-          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm,gz}'],
+          maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
         },
         devOptions: {
           enabled: true,
