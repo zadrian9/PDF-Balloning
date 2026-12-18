@@ -16,7 +16,7 @@ This document tracks architecture invariants, completed milestones, known browse
 ## 2. Locked User Preferences
 
 - **Theme:** Light mode default with Light/Dark mode toggle (`@custom-variant dark (&:where(.dark, .dark *));` in `src/index.css`).
-- **Workspace Layout:** Resizable **Top/Bottom split** by default (wide landscape print above inspection table), with one-click toolbar toggle to **Side-by-Side split**.
+- **Workspace Layout:** Resizable **Left/Right (Side-by-Side) split** by default, with one-click toolbar toggle to **Top/Bottom split**.
 - **Default Balloon Style:** Red ring (`#DC2626`) with white fill (`#FFFFFF`) and bold red numeral (`#DC2626`) on both SVG overlay and stamped vector PDF exports.
 - **Units & Title-Block Tolerances:** **Follows units on the loaded print** (`unitPreference: 'auto'`), scanning PDF vector text on load for Inch vs. Metric cues (`detectPrintUnitsFromText`), with manual override in Settings.
 

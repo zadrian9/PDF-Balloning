@@ -195,7 +195,7 @@ export function useProjectStore() {
   const [tool, setTool] = useState<ToolMode>('box');
   const [ocrRotation, setOcrRotation] = useState<OcrRotation>('auto');
   const [tableMode, setTableMode] = useState<TableMode>('as9102');
-  const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('horizontal');
+  const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('vertical');
   const [splitRatio, setSplitRatio] = useState<number>(0.58);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     if (typeof window !== 'undefined') {
