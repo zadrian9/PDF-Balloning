@@ -14,7 +14,10 @@ import {
   AlignStartHorizontal,
   AlignStartVertical,
   AlignVerticalSpaceAround,
+  Check,
   Clock,
+  Eye,
+  EyeOff,
   FileUp,
   GitBranchPlus,
   Group,
@@ -23,11 +26,14 @@ import {
   RotateCcw,
   ScanSearch,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
   AlignmentKind,
+  AutoDetectCandidate,
+  BalloonDeltaStatus,
   BalloonItem,
   BalloonSource,
   BalloonStyle,
@@ -36,9 +42,11 @@ import type {
   NormalizedRect,
   OcrRotation,
   RecentSessionSummary,
+  ToleranceDefaults,
   ToolMode,
   ZoneGridConfig,
 } from '../types';
+import { runAutoBalloonDetection } from '../utils/autoBalloon';
 import {
   clamp01,
   computeArrowheadWings,
@@ -59,6 +67,7 @@ export interface DrawingCanvasHandle {
   fitWidth: () => void;
   fitPage: () => void;
   reReadSelectedBalloon: () => Promise<void>;
+  runAutoDetectPage: () => Promise<void>;
 }
 
 interface DrawingCanvasProps {
@@ -68,12 +77,27 @@ interface DrawingCanvasProps {
   onChangeZoom: (zoom: number) => void;
   tool: ToolMode;
   ocrRotation: OcrRotation;
+  tolerances: ToleranceDefaults;
   balloons: BalloonItem[];
   balloonStyle: BalloonStyle;
   zoneGrid: ZoneGridConfig;
   selectedIds: string[];
   isLoadingDoc: boolean;
   isOcrRunning: boolean;
+  previousPdfDoc: PdfDocumentProxy | null;
+  previousFileName: string;
+  diffOverlayEnabled: boolean;
+  onToggleDiffOverlay: () => void;
+  diffOpacity: number;
+  onChangeDiffOpacity: (opacity: number) => void;
+  onClearDiffOverlay: () => void;
+  autoCandidates: AutoDetectCandidate[];
+  isAutoDetecting: boolean;
+  onSetAutoDetecting: (running: boolean) => void;
+  onSetAutoCandidates: (candidates: AutoDetectCandidate[]) => void;
+  onToggleAutoCandidate: (id: string) => void;
+  onCommitAutoCandidates: (onlySelected?: boolean) => void;
+  onDismissAutoCandidates: () => void;
   recentSessions: RecentSessionSummary[];
   resumeCandidate: RecentSessionSummary | null;
   onResumeSession: (id: string) => void;
@@ -96,6 +120,13 @@ interface DrawingCanvasProps {
   onOpenFile: (file: File) => void;
   onLoadSample: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
+}
+
+function getDeltaColor(status?: BalloonDeltaStatus): string | null {
+  if (status === 'Added') return '#059669';
+  if (status === 'Modified') return '#D97706';
+  if (status === 'Deleted') return '#64748B';
+  return null;
 }
 
 type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
@@ -125,12 +156,27 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       onChangeZoom,
       tool,
       ocrRotation,
+      tolerances,
       balloons,
       balloonStyle,
       zoneGrid,
       selectedIds,
       isLoadingDoc,
       isOcrRunning,
+      previousPdfDoc,
+      previousFileName,
+      diffOverlayEnabled,
+      onToggleDiffOverlay,
+      diffOpacity,
+      onChangeDiffOpacity,
+      onClearDiffOverlay,
+      autoCandidates,
+      isAutoDetecting,
+      onSetAutoDetecting,
+      onSetAutoCandidates,
+      onToggleAutoCandidate,
+      onCommitAutoCandidates,
+      onDismissAutoCandidates,
       recentSessions,
       resumeCandidate,
       onResumeSession,
@@ -158,6 +204,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ) => {
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const prevCanvasRef = useRef<HTMLCanvasElement>(null);
     const stageRef = useRef<HTMLDivElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -213,6 +260,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const selectedOnPage = useMemo(
       () => pageBalloons.filter((b) => selectedIdSet.has(b.id)),
       [pageBalloons, selectedIdSet]
+    );
+    const pageCandidates = useMemo(
+      () => autoCandidates.filter((c) => c.page === currentPage),
+      [autoCandidates, currentPage]
+    );
+    const selectedCandidateCount = useMemo(
+      () => pageCandidates.filter((c) => c.selected).length,
+      [pageCandidates]
     );
 
     // Track Spacebar for CAD-style pan + Escape to cancel in-flight drags
@@ -281,6 +336,24 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         token.cancel?.();
       };
     }, [pdfDoc, currentPage, zoom, onNotify]);
+
+    // Render previous revision canvas underneath/overlaid when visual diff is active
+    useEffect(() => {
+      const prevCanvas = prevCanvasRef.current;
+      if (!previousPdfDoc || !diffOverlayEnabled || !prevCanvas) return;
+
+      const prevPage = Math.min(currentPage, previousPdfDoc.numPages);
+      const token: { cancelled: boolean; cancel?: () => void } = { cancelled: false };
+
+      renderPdfPageToCanvas(previousPdfDoc, prevPage, zoom, prevCanvas, token).catch(() => {
+        // Ignore cancelled diff render errors
+      });
+
+      return () => {
+        token.cancelled = true;
+        token.cancel?.();
+      };
+    }, [previousPdfDoc, diffOverlayEnabled, currentPage, zoom]);
 
     // Apply cursor-centered scroll offset right after zoom metrics settle
     useEffect(() => {
@@ -396,6 +469,59 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
     }, [extractHybridBoxText, onApplyReReadText, onNotify, selectedOnPage]);
 
+    const runAutoDetect = useCallback(
+      async (region?: NormalizedRect) => {
+        if (!pdfDoc) return;
+        onSetAutoDetecting(true);
+        try {
+          const { candidates, usedProvider } = await runAutoBalloonDetection({
+            pdfDoc,
+            pageNumber: currentPage,
+            region,
+            tolerances,
+            zoneGrid,
+            canvas: canvasRef.current,
+            ocrRotation,
+          });
+          onSetAutoCandidates(candidates);
+          if (candidates.length === 0) {
+            onNotify(
+              region
+                ? 'No dimensional callouts detected in the selected area.'
+                : 'No dimensional callouts auto-detected on this sheet.',
+              'warning'
+            );
+          } else {
+            onNotify(
+              `Proposed ${candidates.length} ${candidates.length === 1 ? 'callout' : 'callouts'} via ${usedProvider.label}. Click to toggle, then Accept.`,
+              'success'
+            );
+          }
+        } catch (err) {
+          onNotify(
+            err instanceof Error ? err.message : 'Auto-detection failed on this sheet.',
+            'error'
+          );
+        } finally {
+          onSetAutoDetecting(false);
+        }
+      },
+      [
+        currentPage,
+        ocrRotation,
+        onNotify,
+        onSetAutoCandidates,
+        onSetAutoDetecting,
+        pdfDoc,
+        tolerances,
+        zoneGrid,
+      ]
+    );
+
+    const runAutoDetectPage = useCallback(async () => {
+      await runAutoDetect(undefined);
+    }, [runAutoDetect]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -418,8 +544,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           onChangeZoom(next);
         },
         reReadSelectedBalloon,
+        runAutoDetectPage,
       }),
-      [metrics, onChangeZoom, reReadSelectedBalloon]
+      [metrics, onChangeZoom, reReadSelectedBalloon, runAutoDetectPage]
     );
 
     const clientToNormalized = useCallback(
@@ -483,7 +610,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         return;
       }
 
-      if (tool === 'box') {
+      if (tool === 'box' || tool === 'auto-area') {
         e.currentTarget.setPointerCapture(e.pointerId);
         setDraftBoxStart(pt);
         setDraftBoxEnd(pt);
@@ -676,6 +803,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           return;
         }
 
+        if (tool === 'auto-area') {
+          await runAutoDetect(box);
+          return;
+        }
+
         const { text, source } = await extractHybridBoxText(box);
         onAddCapturedBalloon(box, text, source);
       }
@@ -704,7 +836,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? 'cursor-grabbing'
       : isSpaceDown
         ? 'cursor-grab'
-        : tool === 'box' || tool === 'balloon'
+        : tool === 'box' || tool === 'balloon' || tool === 'auto-area'
           ? 'cursor-crosshair'
           : dragBalloonIds
             ? 'cursor-grabbing'
@@ -900,14 +1032,109 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           </div>
         )}
 
-        {/* Active OCR Progress Banner */}
-        {isOcrRunning && (
+        {/* Active OCR / Auto-Detect Progress Banner */}
+        {(isOcrRunning || isAutoDetecting) && (
           <div className="sticky top-12 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
             <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-slate-900/95 dark:bg-slate-800 text-white text-xs font-medium shadow-md border border-slate-700">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
               <span>
-                Running local on-device OCR ({ocrRotation === 'auto' ? 'Auto' : `${ocrRotation}°`})…
+                {isAutoDetecting
+                  ? 'Scanning drawing locally for dimensional callouts…'
+                  : `Running local on-device OCR (${ocrRotation === 'auto' ? 'Auto' : `${ocrRotation}°`})…`}
               </span>
+            </div>
+          </div>
+        )}
+
+        {/* Phase 3: Revision Diff Control Bar */}
+        {pdfDoc && previousPdfDoc && (
+          <div className="sticky top-2.5 left-0 right-0 z-20 flex justify-center pointer-events-none px-4 mt-1">
+            <div className="pointer-events-auto inline-flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-md bg-white/95 dark:bg-[#111827]/95 border border-slate-200 dark:border-slate-700 shadow-md text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                Visual Diff
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="w-2.5 h-2.5 rounded-xs bg-red-500 inline-block" />
+                Prev: <span className="max-w-[110px] truncate font-mono">{previousFileName || 'Rev A'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="w-2.5 h-2.5 rounded-xs bg-cyan-500 inline-block" />
+                Current
+              </span>
+              <button
+                type="button"
+                onClick={onToggleDiffOverlay}
+                className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-medium border cursor-pointer ${
+                  diffOverlayEnabled
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                {diffOverlayEnabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                <span>{diffOverlayEnabled ? 'Overlay ON' : 'Overlay OFF'}</span>
+              </button>
+              {diffOverlayEnabled && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Opacity</span>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1}
+                    step={0.05}
+                    value={diffOpacity}
+                    onChange={(e) => onChangeDiffOpacity(Number(e.target.value))}
+                    className="w-16 accent-blue-600"
+                    aria-label="Diff overlay opacity"
+                  />
+                </label>
+              )}
+              <button
+                type="button"
+                onClick={onClearDiffOverlay}
+                className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="Close Revision Diff mode"
+                aria-label="Close Revision Diff mode"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Phase 3: Auto-Ballooning Candidate Review Bar */}
+        {pdfDoc && pageCandidates.length > 0 && (
+          <div className="sticky top-2.5 left-0 right-0 z-20 flex justify-center pointer-events-none px-4 mt-1">
+            <div className="pointer-events-auto inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-md bg-emerald-50/95 dark:bg-emerald-950/95 border border-emerald-300 dark:border-emerald-700 shadow-md text-xs text-emerald-950 dark:text-emerald-100">
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="font-medium">
+                {selectedCandidateCount} of {pageCandidates.length} proposed callouts selected
+              </span>
+              <span className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 hidden sm:inline">
+                (Click any dashed box to toggle)
+              </span>
+              <button
+                type="button"
+                disabled={selectedCandidateCount === 0}
+                onClick={() => onCommitAutoCandidates(true)}
+                className="inline-flex items-center gap-1 h-6 px-2.5 rounded text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>Accept Selected ({selectedCandidateCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCommitAutoCandidates(false)}
+                className="inline-flex items-center h-6 px-2 rounded text-[11px] font-medium bg-white dark:bg-emerald-900 text-emerald-900 dark:text-emerald-100 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-800 cursor-pointer"
+              >
+                Accept All
+              </button>
+              <button
+                type="button"
+                onClick={onDismissAutoCandidates}
+                className="inline-flex items-center h-6 px-2 rounded text-[11px] text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200/60 dark:hover:bg-emerald-800/60 cursor-pointer"
+              >
+                Dismiss
+              </button>
             </div>
           </div>
         )}
@@ -1023,14 +1250,37 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                 height: metrics ? `${metrics.cssHeight}px` : undefined,
               }}
             >
-              <canvas ref={canvasRef} className="block" />
+              {/* Current revision canvas (tinted cyan when visual diff overlay is active) */}
+              <div className="relative isolate w-full h-full">
+                <canvas ref={canvasRef} className="block" />
+                {previousPdfDoc && diffOverlayEnabled && (
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{ backgroundColor: '#06B6D4', mixBlendMode: 'screen' }}
+                  />
+                )}
+              </div>
+
+              {/* Previous revision canvas (tinted red and multiplied over current for crisp visual diff) */}
+              {previousPdfDoc && diffOverlayEnabled && (
+                <div
+                  className="absolute inset-0 pointer-events-none isolate"
+                  style={{ mixBlendMode: 'multiply', opacity: diffOpacity }}
+                >
+                  <canvas ref={prevCanvasRef} className="block" />
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{ backgroundColor: '#EF4444', mixBlendMode: 'screen' }}
+                  />
+                </div>
+              )}
 
               {metrics && (
                 <svg
                   width={metrics.cssWidth}
                   height={metrics.cssHeight}
                   viewBox={`0 0 ${metrics.cssWidth} ${metrics.cssHeight}`}
-                  className={`absolute inset-0 ${svgCursor}`}
+                  className={`absolute inset-0 z-10 ${svgCursor}`}
                   onPointerDown={handleStagePointerDown}
                   onPointerMove={handleStagePointerMove}
                   onPointerUp={handleStagePointerUp}
@@ -1092,6 +1342,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                       selectedOnPage.length === 1 &&
                       Boolean(boxPx);
 
+                    const deltaColor = getDeltaColor(b.deltaStatus);
+                    const effStroke = deltaColor ?? balloonStyle.strokeColor;
+                    const effText = deltaColor ?? balloonStyle.textColor;
+                    const isDeletedDelta = b.deltaStatus === 'Deleted';
+
                     return (
                       <g key={b.id}>
                         {/* Capture Box */}
@@ -1101,11 +1356,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                             y={boxPx.minY}
                             width={boxPx.w}
                             height={boxPx.h}
-                            fill={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                            fill={isSelected ? '#2563EB' : effStroke}
                             fillOpacity={isSelected ? 0.1 : 0.05}
-                            stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                            stroke={isSelected ? '#2563EB' : effStroke}
                             strokeOpacity={isSelected ? 0.92 : 0.6}
                             strokeWidth={isSelected ? 1.5 : 1}
+                            strokeDasharray={isDeletedDelta ? '3 2' : undefined}
                             className="pointer-events-none"
                           />
                         )}
@@ -1146,15 +1402,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                               y1={leader.y1}
                               x2={leader.x2}
                               y2={leader.y2}
-                              stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                              stroke={isSelected ? '#2563EB' : effStroke}
                               strokeWidth={Math.max(1.2, 1.35 * zoom)}
+                              strokeDasharray={isDeletedDelta ? '3 2' : undefined}
                               strokeLinecap="round"
                               className="pointer-events-none"
                             />
                             {arrowWings && (
                               <polygon
                                 points={`${leader.x2},${leader.y2} ${arrowWings[0].x},${arrowWings[0].y} ${arrowWings[1].x},${arrowWings[1].y}`}
-                                fill={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                                fill={isSelected ? '#2563EB' : effStroke}
                                 className="pointer-events-none"
                               />
                             )}
@@ -1189,16 +1446,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                               r={scaledRadius}
                               fill={balloonStyle.fillColor}
                               fillOpacity={balloonStyle.fillOpacity}
-                              stroke={balloonStyle.strokeColor}
+                              stroke={effStroke}
                               strokeWidth={Math.max(1.5, 1.8 * zoom)}
+                              strokeDasharray={isDeletedDelta ? '3 2' : undefined}
                             />
                           ) : (
                             <polygon
                               points={shapePoints}
                               fill={balloonStyle.fillColor}
                               fillOpacity={balloonStyle.fillOpacity}
-                              stroke={balloonStyle.strokeColor}
+                              stroke={effStroke}
                               strokeWidth={Math.max(1.5, 1.8 * zoom)}
+                              strokeDasharray={isDeletedDelta ? '3 2' : undefined}
                               strokeLinejoin="round"
                             />
                           )}
@@ -1208,7 +1467,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                             y={cy}
                             textAnchor="middle"
                             dominantBaseline="central"
-                            fill={balloonStyle.textColor}
+                            fill={effText}
                             fontSize={fontSize}
                             fontWeight={700}
                             fontFamily="IBM Plex Mono, ui-monospace, monospace"
@@ -1221,16 +1480,74 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                     );
                   })}
 
-                  {/* Active Rubber-Band Box Capture Preview */}
+                  {/* Proposed Auto-Ballooning Candidate Boxes & Ghost Badges */}
+                  {pageCandidates.map((cand, idx) => {
+                    const bx = cand.box.x * metrics.cssWidth;
+                    const by = cand.box.y * metrics.cssHeight;
+                    const bw = cand.box.w * metrics.cssWidth;
+                    const bh = cand.box.h * metrics.cssHeight;
+                    const gx = cand.suggestedPoint.x * metrics.cssWidth;
+                    const gy = cand.suggestedPoint.y * metrics.cssHeight;
+                    const strokeColor = cand.selected ? '#059669' : '#94A3B8';
+
+                    return (
+                      <g
+                        key={cand.id}
+                        className="cursor-pointer"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          onToggleAutoCandidate(cand.id);
+                        }}
+                      >
+                        <title>{`${cand.rawText} (${cand.featureType}) — Click to ${cand.selected ? 'deselect' : 'select'}`}</title>
+                        <rect
+                          x={bx}
+                          y={by}
+                          width={bw}
+                          height={bh}
+                          fill={strokeColor}
+                          fillOpacity={cand.selected ? 0.14 : 0.05}
+                          stroke={strokeColor}
+                          strokeWidth={1.5}
+                          strokeDasharray="4 2.5"
+                        />
+                        <circle
+                          cx={gx}
+                          cy={gy}
+                          r={Math.max(8, scaledRadius * 0.82)}
+                          fill="#FFFFFF"
+                          fillOpacity={0.92}
+                          stroke={strokeColor}
+                          strokeWidth={1.6}
+                          strokeDasharray="3 2"
+                        />
+                        <text
+                          x={gx}
+                          y={gy}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={strokeColor}
+                          fontSize={Math.max(9, scaledRadius * 0.72)}
+                          fontWeight={700}
+                          fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                          className="pointer-events-none select-none"
+                        >
+                          {cand.selected ? `+${idx + 1}` : '×'}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Active Rubber-Band Box Capture / Auto-Area Preview */}
                   {draftRect && (
                     <rect
                       x={draftRect.x * metrics.cssWidth}
                       y={draftRect.y * metrics.cssHeight}
                       width={draftRect.w * metrics.cssWidth}
                       height={draftRect.h * metrics.cssHeight}
-                      fill="#2563EB"
+                      fill={tool === 'auto-area' ? '#059669' : '#2563EB'}
                       fillOpacity={0.12}
-                      stroke="#2563EB"
+                      stroke={tool === 'auto-area' ? '#059669' : '#2563EB'}
                       strokeWidth={1.5}
                       strokeDasharray="4 3"
                       className="pointer-events-none"

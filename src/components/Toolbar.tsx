@@ -3,11 +3,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Columns2,
   Download,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  GitCompareArrows,
+  Loader2,
   Maximize2,
   Moon,
   MousePointer2,
@@ -17,8 +20,10 @@ import {
   RefreshCw,
   Rows2,
   Save,
+  ScanSearch,
   ScanText,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Undo2,
   Upload,
@@ -32,6 +37,7 @@ import type {
   ToleranceDefaults,
   ToolMode,
 } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ToolbarProps {
   hasDocument: boolean;
@@ -58,6 +64,13 @@ interface ToolbarProps {
   tolerances: ToleranceDefaults;
   balloonCount: number;
   isExporting: boolean;
+  isAutoDetecting: boolean;
+  hasDiffOverlay: boolean;
+  diffOverlayEnabled: boolean;
+  shopSampleCount: number;
+  onAutoDetectPage: () => void;
+  onToggleDiffOverlay: () => void;
+  onOpenFairForms: (tab: 'form1' | 'form2' | 'template') => void;
   onOpenFile: (file: File) => void;
   onSwapRevision: (file: File) => void;
   onLoadProjectJson: (file: File) => void;
@@ -96,6 +109,13 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   tolerances,
   balloonCount,
   isExporting,
+  isAutoDetecting,
+  hasDiffOverlay,
+  diffOverlayEnabled,
+  shopSampleCount,
+  onAutoDetectPage,
+  onToggleDiffOverlay,
+  onOpenFairForms,
   onOpenFile,
   onSwapRevision,
   onLoadProjectJson,
@@ -198,10 +218,26 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             onClick={() => swapInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 h-8 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Swap PDF revision underneath existing balloons"
+            title="Swap PDF revision underneath existing balloons and launch Red/Cyan Visual Diff"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Swap Rev</span>
+          </button>
+        )}
+
+        {hasDocument && hasDiffOverlay && (
+          <button
+            type="button"
+            onClick={onToggleDiffOverlay}
+            className={`inline-flex items-center gap-1 h-8 px-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              diffOverlayEnabled
+                ? 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-800 dark:text-cyan-200 border-cyan-300 dark:border-cyan-700'
+                : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Toggle Red/Cyan Visual Revision Diff overlay"
+          >
+            <GitCompareArrows className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Diff</span>
           </button>
         )}
 
@@ -306,7 +342,37 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <ScanText className="w-3.5 h-3.5" />
             <span>Box Capture</span>
           </button>
+          <button
+            type="button"
+            onClick={() => onChangeTool('auto-area')}
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tool === 'auto-area'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+            title="Drag area to locally auto-detect dimensional callouts for review (A)"
+          >
+            <ScanSearch className="w-3.5 h-3.5" />
+            <span>Auto Area</span>
+          </button>
         </div>
+
+        {hasDocument && (
+          <button
+            type="button"
+            disabled={isAutoDetecting}
+            onClick={onAutoDetectPage}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Locally detect all dimensional callouts on the active sheet for review"
+          >
+            {isAutoDetecting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden lg:inline">Auto Page</span>
+          </button>
+        )}
 
         {/* OCR Rotation Selector (Auto / 0° / 90° / 270°) */}
         <div
@@ -426,8 +492,18 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         )}
       </div>
 
-      {/* Right: Settings, Split Layout, Theme, Export */}
+      {/* Right: FAIR Forms, Settings, PWA Install, Split Layout, Theme, Export */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => onOpenFairForms('form1')}
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title="AS9102 Form 1 (Part Accountability), Form 2 (Materials & Processes), and Shop Template Editor"
+        >
+          <ClipboardList className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">FAIR Forms</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenSettings}
@@ -440,6 +516,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             {tolShortLabel}
           </span>
         </button>
+
+        <PWAInstallButton />
 
         <button
           type="button"
@@ -511,9 +589,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
                 <div>
-                  <div className="font-medium">AS9102 Rev C Form 3 (.xlsx)</div>
+                  <div className="font-medium">AS9102 Rev C FAIR (Forms 1–3, .xlsx)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Formatted landscape FAIR worksheet
+                    3-tab workbook with formula-synced Fields 1–4
                   </div>
                 </div>
               </button>
@@ -530,7 +608,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <div>
                   <div className="font-medium">Shop Inspection Sheet (.xlsx)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Nominal, Min/Max &amp; Measured 1–3
+                    N={shopSampleCount} samples, live Pass/Fail &amp; OOT highlight
                   </div>
                 </div>
               </button>

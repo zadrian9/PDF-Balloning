@@ -1,18 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ClipboardList,
   GitBranchPlus,
   GripVertical,
   Hash,
   Lock,
   Plus,
   Search,
+  Sliders,
   SquareCode,
   Trash2,
   Unlock,
 } from 'lucide-react';
 import {
   GDT_SYMBOLS,
+  type BalloonDeltaStatus,
   type BalloonItem,
   type CharDesignator,
   type DrawingUnit,
@@ -46,6 +49,8 @@ interface InspectionTableProps {
   onReorderBalloon: (fromId: string, toId: string) => void;
   onConvertRowUnits: (id: string) => void;
   onConvertAllUnits: (target: 'in' | 'mm') => void;
+  shopSampleCount: number;
+  onOpenFairForms: (tab: 'form1' | 'form2' | 'template') => void;
 }
 
 const DESIGNATOR_OPTIONS: CharDesignator[] = [
@@ -56,6 +61,8 @@ const DESIGNATOR_OPTIONS: CharDesignator[] = [
   'Safety',
   'Minor',
 ];
+
+const DELTA_OPTIONS: BalloonDeltaStatus[] = ['', 'Added', 'Modified', 'Deleted'];
 
 const FEATURE_TYPE_OPTIONS: FeatureType[] = [
   'Linear',
@@ -97,6 +104,8 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   onReorderBalloon,
   onConvertRowUnits,
   onConvertAllUnits,
+  shopSampleCount,
+  onOpenFairForms,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
@@ -280,16 +289,39 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {tableMode === 'shop' && balloons.length > 0 && (
+          {tableMode === 'as9102' ? (
             <button
               type="button"
-              onClick={() => onConvertAllUnits(oppositeUnit)}
+              onClick={() => onOpenFairForms('form1')}
               className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
-              title={`Convert all linear/diameter/radius dimensions by 25.4 to ${oppositeUnit}`}
+              title="Edit AS9102 Rev C Form 1 (Part Accountability) and Form 2 (Materials & Processes)"
             >
-              <ArrowLeftRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>All → {oppositeUnit}</span>
+              <ClipboardList className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Forms 1 &amp; 2</span>
             </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenFairForms('template')}
+                className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                title="Customize Shop Sheet columns, sample count (N=1/3/5/10), and Excel Pass/Fail formulas"
+              >
+                <Sliders className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Template (N={shopSampleCount})</span>
+              </button>
+              {balloons.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onConvertAllUnits(oppositeUnit)}
+                  className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                  title={`Convert all linear/diameter/radius dimensions by 25.4 to ${oppositeUnit}`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>All → {oppositeUnit}</span>
+                </button>
+              )}
+            </>
           )}
 
           <div className="relative">
@@ -549,7 +581,10 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 <th className="py-2 px-2 w-24 border-r border-slate-200/80 dark:border-slate-800">
                   11. NCR #
                 </th>
-                <th className="py-2 px-2 min-w-[150px] border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-24 border-r border-slate-200/80 dark:border-slate-800">
+                  Delta
+                </th>
+                <th className="py-2 px-2 min-w-[140px] border-r border-slate-200/80 dark:border-slate-800">
                   12. Comments
                 </th>
                 <th className="py-2 px-1.5 w-20 text-center" aria-label="Row actions" />
@@ -701,6 +736,38 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         aria-label="NCR Number"
                         className={monoCellInputCls}
                       />
+                    </td>
+                    <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
+                      <select
+                        value={b.deltaStatus ?? ''}
+                        onChange={(e) =>
+                          onUpdateField(
+                            b.id,
+                            'deltaStatus',
+                            e.target.value as BalloonDeltaStatus
+                          )
+                        }
+                        aria-label="Delta FAIR Status"
+                        className={`${cellInputCls} cursor-pointer font-medium ${
+                          b.deltaStatus === 'Added'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : b.deltaStatus === 'Modified'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : b.deltaStatus === 'Deleted'
+                                ? 'text-slate-500 line-through'
+                                : ''
+                        }`}
+                      >
+                        {DELTA_OPTIONS.map((opt) => (
+                          <option
+                            key={opt || 'none'}
+                            value={opt}
+                            className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                          >
+                            {opt || '—'}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
                       <input

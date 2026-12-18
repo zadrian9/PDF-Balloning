@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0F172A"/>
+  <g stroke="#334155" stroke-width="6">
+    <line x1="64" y1="128" x2="448" y2="128"/>
+    <line x1="64" y1="384" x2="448" y2="384"/>
+    <line x1="128" y1="64" x2="128" y2="448"/>
+    <line x1="384" y1="64" x2="384" y2="448"/>
+  </g>
+  <rect x="96" y="290" width="160" height="86" rx="8" fill="none" stroke="#60A5FA" stroke-width="10" stroke-dasharray="16 10"/>
+  <line x1="256" y1="290" x2="314" y2="232" stroke="#DC2626" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="344" cy="186" r="88" fill="#FFFFFF" stroke="#DC2626" stroke-width="20"/>
+  <text x="344" y="218" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="108" font-weight="800" fill="#DC2626">1</text>
+</svg>

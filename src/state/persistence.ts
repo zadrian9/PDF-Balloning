@@ -1,15 +1,21 @@
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_FAIR_FORM_1,
+  DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
   DEFAULT_NUMBERING_CONFIG,
+  DEFAULT_SHOP_TEMPLATE,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
   type BalloonItem,
   type BalloonStyle,
+  type FairForm1Data,
+  type FairForm2Data,
   type FairHeader,
   type NumberingConfig,
   type ProjectFileV1,
   type RecentSessionSummary,
+  type ShopTemplateConfig,
   type StoredSessionRecord,
   type ToleranceDefaults,
   type ZoneGridConfig,
@@ -24,6 +30,9 @@ const MAX_RECENT_SESSIONS = 12;
 export function serializeProjectJson(params: {
   fileName: string;
   fairHeader: FairHeader;
+  fairForm1?: FairForm1Data;
+  fairForm2?: FairForm2Data;
+  shopTemplate?: ShopTemplateConfig;
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
@@ -35,6 +44,9 @@ export function serializeProjectJson(params: {
     savedAt: new Date().toISOString(),
     fileName: params.fileName,
     fairHeader: params.fairHeader,
+    fairForm1: params.fairForm1 ?? DEFAULT_FAIR_FORM_1,
+    fairForm2: params.fairForm2 ?? DEFAULT_FAIR_FORM_2,
+    shopTemplate: params.shopTemplate ?? DEFAULT_SHOP_TEMPLATE,
     tolerances: params.tolerances,
     zoneGrid: params.zoneGrid,
     balloonStyle: params.balloonStyle,
@@ -77,6 +89,12 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
         ? item.box
         : undefined,
     source: item.source ?? 'manual',
+    deltaStatus:
+      item.deltaStatus === 'Added' ||
+      item.deltaStatus === 'Modified' ||
+      item.deltaStatus === 'Deleted'
+        ? item.deltaStatus
+        : '',
     refLocation: typeof item.refLocation === 'string' ? item.refLocation : '',
     designator: item.designator ?? '',
     requirement: typeof item.requirement === 'string' ? item.requirement : '',
@@ -101,6 +119,27 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
     fileName: typeof obj.fileName === 'string' ? obj.fileName : '',
     fairHeader: { ...DEFAULT_FAIR_HEADER, ...(obj.fairHeader ?? {}) },
+    fairForm1: {
+      ...DEFAULT_FAIR_FORM_1,
+      ...(obj.fairForm1 ?? {}),
+      subAssemblies: Array.isArray(obj.fairForm1?.subAssemblies)
+        ? obj.fairForm1.subAssemblies
+        : [],
+    },
+    fairForm2: {
+      ...DEFAULT_FAIR_FORM_2,
+      ...(obj.fairForm2 ?? {}),
+      items: Array.isArray(obj.fairForm2?.items) ? obj.fairForm2.items : [],
+    },
+    shopTemplate: obj.shopTemplate
+      ? {
+          ...DEFAULT_SHOP_TEMPLATE,
+          ...obj.shopTemplate,
+          columns: Array.isArray(obj.shopTemplate.columns)
+            ? obj.shopTemplate.columns
+            : DEFAULT_SHOP_TEMPLATE.columns,
+        }
+      : DEFAULT_SHOP_TEMPLATE,
     tolerances: {
       ...DEFAULT_TOLERANCES,
       ...(obj.tolerances ?? {}),
@@ -126,6 +165,9 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
 export function downloadProjectJson(params: {
   fileName: string;
   fairHeader: FairHeader;
+  fairForm1?: FairForm1Data;
+  fairForm2?: FairForm2Data;
+  shopTemplate?: ShopTemplateConfig;
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;

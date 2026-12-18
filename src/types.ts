@@ -12,6 +12,8 @@ export interface NormalizedRect {
 
 export type BalloonSource = 'manual' | 'pdf-text' | 'ocr' | 'auto';
 
+export type BalloonDeltaStatus = '' | 'Added' | 'Modified' | 'Deleted';
+
 export type CharDesignator = '' | 'Critical' | 'Major' | 'Key' | 'Safety' | 'Minor';
 
 export type FeatureType =
@@ -28,7 +30,7 @@ export type DrawingUnit = 'in' | 'mm' | 'deg' | '';
 
 export type PrintUnitMode = 'auto' | 'in' | 'mm';
 
-export type ToolMode = 'select' | 'balloon' | 'box';
+export type ToolMode = 'select' | 'balloon' | 'box' | 'auto-area';
 
 export type OcrRotation = 'auto' | 0 | 90 | 270;
 
@@ -53,6 +55,7 @@ export interface BalloonItem {
   y: number; // 0..1 visual top-left
   box?: NormalizedRect;
   source: BalloonSource;
+  deltaStatus?: BalloonDeltaStatus;
 
   // AS9102 Rev C Form 3 Fields (Field 5 is charNo)
   refLocation: string; // Field 6
@@ -81,6 +84,121 @@ export interface FairHeader {
   partName: string; // Field 2
   serialNumber: string; // Field 3
   fairIdentifier: string; // Field 4
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: AS9102 Rev C Form 1 (Part Number Accountability) & Form 2
+// ---------------------------------------------------------------------------
+
+export interface FairSubAssemblyItem {
+  id: string;
+  partNumber: string; // Field 15
+  partName: string; // Field 16
+  partType: string; // Field 17 (Detail / Sub-Assembly / COTS / Standard)
+  supplier: string; // Supplier / Organization
+  fairIdentifier: string; // Field 18
+}
+
+export interface FairForm1Data {
+  partRevisionLevel: string; // Field 5
+  drawingNumber: string; // Field 6
+  drawingRevisionLevel: string; // Field 7
+  additionalChanges: string; // Field 8
+  mfgProcessRef: string; // Field 9
+  organizationName: string; // Field 10
+  supplierCode: string; // Field 11
+  poNumber: string; // Field 12
+  detailOrAssembly: 'Detail' | 'Assembly'; // Field 13
+  faiType: 'Full' | 'Partial'; // Field 14
+  baselinePartNumber: string; // Field 14b (Partial FAI baseline)
+  partialFaiReason: string; // Field 14c (Reason for Partial / Delta FAI)
+  subAssemblies: FairSubAssemblyItem[]; // Fields 15-18
+  faiComplete: boolean; // Field 19
+  comments: string; // Field 20
+  preparedBy: string; // Field 21
+  preparedDate: string; // Field 22
+  reviewedBy: string; // Field 23
+  reviewedDate: string; // Field 24
+  customerApprovedBy: string; // Field 25
+  customerApprovedDate: string; // Field 26
+}
+
+export type Form2Category = 'Material' | 'Special Process' | 'Functional Test';
+
+export interface FairForm2Item {
+  id: string;
+  category: Form2Category;
+  name: string; // Field 5: Material or Process Name
+  specification: string; // Field 6: Specification Number
+  code: string; // Field 7: Code
+  supplier: string; // Field 8: Supplier
+  customerApproval: 'Yes' | 'No' | 'N/A'; // Field 9: Customer Approval Verification
+  certNumber: string; // Field 10: Certificate of Conformance Number
+  functionalTestNo: string; // Field 11: Functional Test Procedure Number
+  acceptanceReportNo: string; // Field 12: Acceptance Report Number
+  comments: string; // Field 13: Comments
+}
+
+export interface FairForm2Data {
+  items: FairForm2Item[];
+  preparedBy: string;
+  preparedDate: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Customizable Shop Inspection Sheet Templates
+// ---------------------------------------------------------------------------
+
+export type ShopSampleCount = 1 | 3 | 5 | 10;
+
+export type ShopColumnKey =
+  | 'charNo'
+  | 'refLocation'
+  | 'qty'
+  | 'featureType'
+  | 'requirement'
+  | 'nominal'
+  | 'tolPlus'
+  | 'tolMinus'
+  | 'min'
+  | 'max'
+  | 'units'
+  | 'tooling'
+  | 'deltaStatus'
+  | 'comments';
+
+export interface ShopTemplateColumn {
+  key: ShopColumnKey;
+  label: string;
+  visible: boolean;
+}
+
+export interface ShopTemplateConfig {
+  name: string;
+  sampleCount: ShopSampleCount;
+  includePassFailFormula: boolean;
+  highlightOutOfTolerance: boolean;
+  columns: ShopTemplateColumn[];
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Local Auto-Ballooning Candidate
+// ---------------------------------------------------------------------------
+
+export interface AutoDetectCandidate {
+  id: string;
+  page: number;
+  rawText: string;
+  box: NormalizedRect;
+  suggestedPoint: NormalizedPoint;
+  featureType: FeatureType;
+  nominal: string;
+  min: string;
+  max: string;
+  units: DrawingUnit;
+  providerId: string;
+  confidence: number;
+  selected: boolean;
 }
 
 export interface DecimalToleranceTable {
@@ -138,6 +256,9 @@ export interface ProjectFileV1 {
   savedAt: string;
   fileName: string;
   fairHeader: FairHeader;
+  fairForm1?: FairForm1Data;
+  fairForm2?: FairForm2Data;
+  shopTemplate?: ShopTemplateConfig;
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
@@ -220,6 +341,59 @@ export const DEFAULT_FAIR_HEADER: FairHeader = {
   partName: '',
   serialNumber: '',
   fairIdentifier: '',
+};
+
+export const DEFAULT_FAIR_FORM_1: FairForm1Data = {
+  partRevisionLevel: '',
+  drawingNumber: '',
+  drawingRevisionLevel: '',
+  additionalChanges: '',
+  mfgProcessRef: '',
+  organizationName: '',
+  supplierCode: '',
+  poNumber: '',
+  detailOrAssembly: 'Detail',
+  faiType: 'Full',
+  baselinePartNumber: '',
+  partialFaiReason: '',
+  subAssemblies: [],
+  faiComplete: true,
+  comments: '',
+  preparedBy: '',
+  preparedDate: '',
+  reviewedBy: '',
+  reviewedDate: '',
+  customerApprovedBy: '',
+  customerApprovedDate: '',
+};
+
+export const DEFAULT_FAIR_FORM_2: FairForm2Data = {
+  items: [],
+  preparedBy: '',
+  preparedDate: '',
+};
+
+export const DEFAULT_SHOP_TEMPLATE: ShopTemplateConfig = {
+  name: 'Standard Shop Inspection (N=3)',
+  sampleCount: 3,
+  includePassFailFormula: true,
+  highlightOutOfTolerance: true,
+  columns: [
+    { key: 'charNo', label: 'Balloon', visible: true },
+    { key: 'refLocation', label: 'Location', visible: true },
+    { key: 'qty', label: 'Qty', visible: true },
+    { key: 'featureType', label: 'Type', visible: true },
+    { key: 'requirement', label: 'Requirement', visible: true },
+    { key: 'nominal', label: 'Nominal', visible: true },
+    { key: 'tolPlus', label: '+Tol', visible: true },
+    { key: 'tolMinus', label: '-Tol', visible: true },
+    { key: 'min', label: 'Min', visible: true },
+    { key: 'max', label: 'Max', visible: true },
+    { key: 'units', label: 'Units', visible: true },
+    { key: 'tooling', label: 'Tooling / Gauge', visible: true },
+    { key: 'deltaStatus', label: 'Delta', visible: false },
+    { key: 'comments', label: 'Notes', visible: false },
+  ],
 };
 
 export const GDT_SYMBOLS: ReadonlyArray<{ symbol: string; label: string }> = [

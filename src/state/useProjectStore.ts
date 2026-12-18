@@ -1,21 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_FAIR_FORM_1,
+  DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
   DEFAULT_NUMBERING_CONFIG,
+  DEFAULT_SHOP_TEMPLATE,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
   type AlignmentKind,
+  type AutoDetectCandidate,
   type BalloonItem,
   type BalloonSource,
   type BalloonStyle,
   type DistributionKind,
+  type FairForm1Data,
+  type FairForm2Data,
   type FairHeader,
   type NormalizedRect,
   type NumberingConfig,
   type OcrRotation,
   type PrintUnitMode,
   type RecentSessionSummary,
+  type ShopTemplateConfig,
   type SplitOrientation,
   type SubNumberStyle,
   type TableMode,
@@ -134,8 +141,21 @@ export function useProjectStore() {
   const [zoom, setZoom] = useState<number>(1.0);
   const [isLoadingDoc, setIsLoadingDoc] = useState<boolean>(false);
 
+  // Phase 3: Revision Swap Visual Diff state
+  const [previousPdfDoc, setPreviousPdfDoc] = useState<PdfDocumentProxy | null>(null);
+  const [previousFileName, setPreviousFileName] = useState<string>('');
+  const [diffOverlayEnabled, setDiffOverlayEnabled] = useState<boolean>(false);
+  const [diffOpacity, setDiffOpacity] = useState<number>(0.85);
+
+  // Phase 3: Local Auto-Ballooning candidate review state
+  const [autoCandidates, setAutoCandidates] = useState<AutoDetectCandidate[]>([]);
+  const [isAutoDetecting, setIsAutoDetecting] = useState<boolean>(false);
+
   // Project inspection data
   const [fairHeader, setFairHeader] = useState<FairHeader>(DEFAULT_FAIR_HEADER);
+  const [fairForm1, setFairForm1] = useState<FairForm1Data>(DEFAULT_FAIR_FORM_1);
+  const [fairForm2, setFairForm2] = useState<FairForm2Data>(DEFAULT_FAIR_FORM_2);
+  const [shopTemplate, setShopTemplate] = useState<ShopTemplateConfig>(DEFAULT_SHOP_TEMPLATE);
   const [tolerances, setTolerances] = useState<ToleranceDefaults>(DEFAULT_TOLERANCES);
   const [zoneGrid, setZoneGrid] = useState<ZoneGridConfig>(DEFAULT_ZONE_GRID);
   const [balloonStyle, setBalloonStyle] = useState<BalloonStyle>(DEFAULT_BALLOON_STYLE);
@@ -223,37 +243,43 @@ export function useProjectStore() {
         balloonCount: balloons.length,
         partNumber: fairHeader.partNumber,
         pdfBytes: originalPdfBytes,
-        project: {
-          version: 1,
-          savedAt,
-          fileName,
-          fairHeader,
-          tolerances,
-          zoneGrid,
-          balloonStyle,
-          numbering,
-          balloons,
-        },
-      });
-      setLastAutoSavedAt(savedAt);
-      const list = await listRecentSessions();
-      setRecentSessions(list);
-    }, 1000);
+          project: {
+            version: 1,
+            savedAt,
+            fileName,
+            fairHeader,
+            fairForm1,
+            fairForm2,
+            shopTemplate,
+            tolerances,
+            zoneGrid,
+            balloonStyle,
+            numbering,
+            balloons,
+          },
+        });
+        setLastAutoSavedAt(savedAt);
+        const list = await listRecentSessions();
+        setRecentSessions(list);
+      }, 1000);
 
-    return () => window.clearTimeout(timer);
-  }, [
-    sessionId,
-    originalPdfBytes,
-    fileName,
-    currentPage,
-    pageCount,
-    fairHeader,
-    tolerances,
-    zoneGrid,
-    balloonStyle,
-    numbering,
-    balloons,
-  ]);
+      return () => window.clearTimeout(timer);
+    }, [
+      sessionId,
+      originalPdfBytes,
+      fileName,
+      currentPage,
+      pageCount,
+      fairHeader,
+      fairForm1,
+      fairForm2,
+      shopTemplate,
+      tolerances,
+      zoneGrid,
+      balloonStyle,
+      numbering,
+      balloons,
+    ]);
 
   const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
     const id = Date.now();
@@ -327,12 +353,33 @@ export function useProjectStore() {
       try {
         const doc = await loadPdfDocument(bytes);
         setOriginalPdfBytes(bytes);
-        setPdfDoc((prev) => {
-          if (prev) {
-            prev.cleanup().catch(() => {});
-          }
-          return doc;
-        });
+
+        if (options.preserveBalloons && !options.sessionIdOverride && pdfDoc) {
+          // Retain the prior revision in memory for visual red-vs-cyan diff overlay
+          setPreviousPdfDoc((oldPrev) => {
+            if (oldPrev && oldPrev !== pdfDoc) {
+              oldPrev.cleanup().catch(() => {});
+            }
+            return pdfDoc;
+          });
+          setPreviousFileName(fileName);
+          setDiffOverlayEnabled(true);
+          setPdfDoc(doc);
+        } else {
+          setPreviousPdfDoc((oldPrev) => {
+            if (oldPrev) oldPrev.cleanup().catch(() => {});
+            return null;
+          });
+          setPreviousFileName('');
+          setDiffOverlayEnabled(false);
+          setPdfDoc((prev) => {
+            if (prev) {
+              prev.cleanup().catch(() => {});
+            }
+            return doc;
+          });
+        }
+        setAutoCandidates([]);
         setFileName(name);
         setPageCount(doc.numPages);
         setResumeCandidate(null);
@@ -406,7 +453,7 @@ export function useProjectStore() {
         setIsLoadingDoc(false);
       }
     },
-    [clearHistory, currentPage, notify, pushHistorySnapshot]
+    [clearHistory, currentPage, fileName, notify, pdfDoc, pushHistorySnapshot]
   );
 
   const openDrawingFile = useCallback(
@@ -418,6 +465,9 @@ export function useProjectStore() {
           const project = parseProjectJson(text);
           pushHistorySnapshot();
           setFairHeader(project.fairHeader);
+          if (project.fairForm1) setFairForm1(project.fairForm1);
+          if (project.fairForm2) setFairForm2(project.fairForm2);
+          if (project.shopTemplate) setShopTemplate(project.shopTemplate);
           setTolerances(project.tolerances);
           setZoneGrid(project.zoneGrid);
           setBalloonStyle(project.balloonStyle);
@@ -513,6 +563,9 @@ export function useProjectStore() {
         }
         clearHistory();
         setFairHeader(rec.project.fairHeader);
+        setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(rec.project.fairForm1 ?? {}) });
+        setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(rec.project.fairForm2 ?? {}) });
+        setShopTemplate({ ...DEFAULT_SHOP_TEMPLATE, ...(rec.project.shopTemplate ?? {}) });
         setTolerances(rec.project.tolerances);
         setZoneGrid(rec.project.zoneGrid);
         setBalloonStyle({ ...DEFAULT_BALLOON_STYLE, ...rec.project.balloonStyle });
@@ -558,6 +611,9 @@ export function useProjectStore() {
         const project = parseProjectJson(text);
         pushHistorySnapshot();
         setFairHeader(project.fairHeader);
+        if (project.fairForm1) setFairForm1(project.fairForm1);
+        if (project.fairForm2) setFairForm2(project.fairForm2);
+        if (project.shopTemplate) setShopTemplate(project.shopTemplate);
         setTolerances(project.tolerances);
         setZoneGrid(project.zoneGrid);
         setBalloonStyle(project.balloonStyle);
@@ -1085,6 +1141,97 @@ export function useProjectStore() {
     });
   }, []);
 
+  const patchFairHeader = useCallback((patch: Partial<FairHeader>) => {
+    setFairHeader((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const clearDiffOverlay = useCallback(() => {
+    setDiffOverlayEnabled(false);
+    setPreviousPdfDoc((oldPrev) => {
+      if (oldPrev) oldPrev.cleanup().catch(() => {});
+      return null;
+    });
+    setPreviousFileName('');
+  }, []);
+
+  const toggleAutoCandidate = useCallback((id: string) => {
+    setAutoCandidates((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, selected: !c.selected } : c))
+    );
+  }, []);
+
+  const commitAutoCandidates = useCallback(
+    (onlySelected = true) => {
+      const toCommit = autoCandidates.filter((c) => (onlySelected ? c.selected : true));
+      if (toCommit.length === 0) {
+        setAutoCandidates([]);
+        return;
+      }
+
+      pushHistorySnapshot();
+      let nextNum = nextSequentialBaseNumber(balloonsRef.current);
+      const createdIds: string[] = [];
+      const newItems: BalloonItem[] = toCommit.map((cand) => {
+        const parsed = parseDimensionCallout(cand.rawText, tolerances);
+        const id = makeId();
+        createdIds.push(id);
+        return {
+          id,
+          charNo: String(nextNum++),
+          page: cand.page,
+          x: cand.suggestedPoint.x,
+          y: cand.suggestedPoint.y,
+          box: cand.box,
+          source: 'auto',
+          deltaStatus: diffOverlayEnabled ? 'Added' : '',
+          refLocation: computeDrawingZone(
+            cand.box.x + cand.box.w / 2,
+            cand.box.y + cand.box.h / 2,
+            cand.page,
+            zoneGrid
+          ),
+          designator: '',
+          requirement: parsed.requirement || cand.rawText,
+          results: '',
+          tooling: '',
+          ncrNumber: '',
+          comments: '',
+          qty: parsed.qty,
+          featureType: parsed.featureType,
+          nominal: parsed.nominal,
+          tolPlus: parsed.tolPlus,
+          tolMinus: parsed.tolMinus,
+          min: parsed.min,
+          max: parsed.max,
+          units: parsed.units,
+          inspectionMethod: '',
+          measuredValues: Array.from({ length: shopTemplate.sampleCount }, () => ''),
+        };
+      });
+
+      setBalloons((prev) => [...prev, ...newItems]);
+      setSelectedIds(createdIds);
+      setAutoCandidates([]);
+      notify(
+        `Added ${newItems.length} auto-detected ${newItems.length === 1 ? 'characteristic' : 'characteristics'}.`,
+        'success'
+      );
+    },
+    [
+      autoCandidates,
+      diffOverlayEnabled,
+      notify,
+      pushHistorySnapshot,
+      shopTemplate.sampleCount,
+      tolerances,
+      zoneGrid,
+    ]
+  );
+
+  const dismissAutoCandidates = useCallback(() => {
+    setAutoCandidates([]);
+  }, []);
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
@@ -1105,9 +1252,34 @@ export function useProjectStore() {
     setZoom,
     isLoadingDoc,
 
+    // Phase 3: Revision Diff Overlay
+    previousPdfDoc,
+    previousFileName,
+    diffOverlayEnabled,
+    setDiffOverlayEnabled,
+    diffOpacity,
+    setDiffOpacity,
+    clearDiffOverlay,
+
+    // Phase 3: Local Auto-Ballooning
+    autoCandidates,
+    setAutoCandidates,
+    isAutoDetecting,
+    setIsAutoDetecting,
+    toggleAutoCandidate,
+    commitAutoCandidates,
+    dismissAutoCandidates,
+
     // Project Data
     fairHeader,
     setFairHeader,
+    patchFairHeader,
+    fairForm1,
+    setFairForm1,
+    fairForm2,
+    setFairForm2,
+    shopTemplate,
+    setShopTemplate,
     tolerances,
     setTolerances,
     setUnitPreference,

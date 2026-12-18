@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { parseProjectJson, serializeProjectJson } from '../../state/persistence';
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_FAIR_FORM_1,
+  DEFAULT_FAIR_FORM_2,
+  DEFAULT_SHOP_TEMPLATE,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
   type BalloonItem,
@@ -11,8 +14,11 @@ import {
 } from '../../types';
 import {
   generateAs9102Form3Workbook,
+  generateAs9102FullFairWorkbook,
   generateInspectionCsv,
   generateShopSheetWorkbook,
+  parseShopTemplateJson,
+  serializeShopTemplateJson,
 } from '../exportExcel';
 import { exportBalloonedPdfBytes } from '../exportPdf';
 
@@ -143,12 +149,12 @@ describe('Local Vector PDF, ExcelJS, CSV, and JSON Exports', () => {
     expect(ws).toBeDefined();
     if (!ws) return;
 
-    // Row 5 = first characteristic
+    // Row 5 = first characteristic (numeric values for live Excel Pass/Fail formulas)
     expect(ws.getCell('A5').value).toBe('1');
-    expect(ws.getCell('F5').value).toBe('.250');
-    expect(ws.getCell('I5').value).toBe('0.249');
-    expect(ws.getCell('J5').value).toBe('0.252');
-    expect(ws.getCell('M5').value).toBe('0.2505');
+    expect(ws.getCell('F5').value).toBe(0.25);
+    expect(ws.getCell('I5').value).toBe(0.249);
+    expect(ws.getCell('J5').value).toBe(0.252);
+    expect(ws.getCell('M5').value).toBe(0.2505);
   });
 
   it('generates properly escaped CSV and round-trips .balloon.json cleanly', () => {
@@ -240,5 +246,151 @@ describe('Local Vector PDF, ExcelJS, CSV, and JSON Exports', () => {
 
     const alpha = renumberPreservingGroups(grouped, 'alpha');
     expect(alpha.map((b) => b.charNo)).toEqual(['1', '2A', '2B', '3']);
+  });
+
+  it('generates full 3-tab AS9102 Rev C FAIR workbook (Forms 1, 2, 3) with formula-synced Fields 1-4 and Delta FAIR tagging', async () => {
+    const form1 = {
+      ...DEFAULT_FAIR_FORM_1,
+      partRevisionLevel: 'C',
+      drawingNumber: 'DWG-PB-4420',
+      drawingRevisionLevel: 'C',
+      organizationName: 'Apex Precision Aero',
+      faiType: 'Partial' as const,
+      baselinePartNumber: 'PB-4420-B',
+      partialFaiReason: 'Revision C hole tolerance tightened',
+      subAssemblies: [
+        {
+          id: 'sub-1',
+          partNumber: 'PB-4420-BUSH',
+          partName: 'Press-Fit Bushing',
+          partType: 'Detail' as const,
+          supplier: 'Apex Precision',
+          fairIdentifier: 'FAIR-2026-01A',
+        },
+      ],
+    };
+
+    const form2 = {
+      ...DEFAULT_FAIR_FORM_2,
+      items: [
+        {
+          id: 'mat-1',
+          category: 'Material' as const,
+          name: '6061-T651 Aluminum Plate',
+          specification: 'AMS-QQ-A-250/11',
+          code: 'MAT-01',
+          supplier: 'Pacific Metals Inc.',
+          customerApproval: 'Yes' as const,
+          certNumber: 'COC-88219',
+          functionalTestNo: '',
+          acceptanceReportNo: '',
+          comments: 'Mill cert attached',
+        },
+      ],
+    };
+
+    const deltaBalloons: BalloonItem[] = [
+      { ...SAMPLE_BALLOONS[0], deltaStatus: 'Modified' },
+      { ...SAMPLE_BALLOONS[1], deltaStatus: 'Added' },
+    ];
+
+    const bytes = await generateAs9102FullFairWorkbook(SAMPLE_HEADER, form1, form2, deltaBalloons);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes.buffer as ArrayBuffer);
+
+    const ws1 = wb.getWorksheet('Form 1 - Part Accountability');
+    const ws2 = wb.getWorksheet('Form 2 - Product Accountability');
+    const ws3 = wb.getWorksheet('Form 3 - Characteristics');
+    expect(ws1).toBeDefined();
+    expect(ws2).toBeDefined();
+    expect(ws3).toBeDefined();
+    if (!ws1 || !ws2 || !ws3) return;
+
+    // Form 1 owns Fields 1-4
+    expect(ws1.getCell('A3').value).toBe('PB-4420-C');
+    expect(ws1.getCell('C3').value).toBe('Actuator Bracket');
+    expect(ws1.getCell('E3').value).toBe('SN-042');
+    expect(ws1.getCell('G3').value).toBe('FAIR-2026-01');
+
+    // Form 2 & Form 3 Fields 1-4 cross-link via live Excel formulas to Form 1
+    expect(ws2.getCell('A3').value).toMatchObject({
+      formula: "'Form 1 - Part Accountability'!A3",
+      result: 'PB-4420-C',
+    });
+    expect(ws3.getCell('A3').value).toMatchObject({
+      formula: "'Form 1 - Part Accountability'!A3",
+      result: 'PB-4420-C',
+    });
+    expect(ws3.getCell('G3').value).toMatchObject({
+      formula: "'Form 1 - Part Accountability'!G3",
+      result: 'FAIR-2026-01',
+    });
+
+    // Form 2 row present
+    expect(ws2.getCell('A6').value).toBe('Material');
+    expect(ws2.getCell('B6').value).toBe('6061-T651 Aluminum Plate');
+
+    // Form 3 Delta FAIR comments tagged
+    expect(String(ws3.getCell('H6').value)).toContain('[MODIFIED]');
+    expect(String(ws3.getCell('H7').value)).toContain('[ADDED]');
+  });
+
+  it('generates customizable Shop Inspection Sheet with N=5 samples, live Pass/Fail formula, and JSON template round-trip', async () => {
+    const customTemplate = {
+      ...DEFAULT_SHOP_TEMPLATE,
+      name: 'First Piece N=5',
+      sampleCount: 5 as const,
+      includePassFailFormula: true,
+      highlightOutOfTolerance: true,
+      columns: DEFAULT_SHOP_TEMPLATE.columns.map((c) =>
+        c.key === 'refLocation' ? { ...c, visible: false } : c
+      ),
+    };
+
+    // Round-trip template JSON
+    const serialized = serializeShopTemplateJson(customTemplate);
+    const parsedTpl = parseShopTemplateJson(serialized);
+    expect(parsedTpl.name).toBe('First Piece N=5');
+    expect(parsedTpl.sampleCount).toBe(5);
+    expect(parsedTpl.columns.find((c) => c.key === 'refLocation')?.visible).toBe(false);
+
+    const balloonsWithFail: BalloonItem[] = [
+      { ...SAMPLE_BALLOONS[0], measuredValues: ['0.2505', '0.2501', '0.2510', '', ''] }, // PASS
+      { ...SAMPLE_BALLOONS[1], measuredValues: ['1.885', '', '', '', ''] }, // FAIL (> max 1.878)
+    ];
+
+    const bytes = await generateShopSheetWorkbook(
+      SAMPLE_HEADER,
+      balloonsWithFail,
+      DEFAULT_TOLERANCES,
+      'bracket.pdf',
+      customTemplate
+    );
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes.buffer as ArrayBuffer);
+    const ws = wb.getWorksheet('Shop Inspection Sheet');
+    expect(ws).toBeDefined();
+    if (!ws) return;
+
+    // Header row 4 should contain Measured 5 and Pass / Fail, and omit hidden Zone/Ref
+    const headers: string[] = [];
+    ws.getRow(4).eachCell((cell) => headers.push(String(cell.value ?? '')));
+    expect(headers).not.toContain('Zone / Ref');
+    expect(headers).toContain('Measured 5');
+    expect(headers).toContain('Pass / Fail');
+
+    const statusColIdx = headers.indexOf('Pass / Fail') + 1;
+    const row1Status = ws.getRow(5).getCell(statusColIdx).value as {
+      formula?: string;
+      result?: string;
+    };
+    const row2Status = ws.getRow(6).getCell(statusColIdx).value as {
+      formula?: string;
+      result?: string;
+    };
+    expect(row1Status.formula).toContain('IF(AND(MIN(');
+    expect(row1Status.result).toBe('PASS');
+    expect(row2Status.result).toBe('FAIL');
   });
 });

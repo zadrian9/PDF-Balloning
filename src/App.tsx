@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DrawingCanvas, type DrawingCanvasHandle } from './components/DrawingCanvas';
+import { FairFormsModal } from './components/FairFormsModal';
 import { InspectionTable } from './components/InspectionTable';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { Toolbar } from './components/Toolbar';
 import { downloadProjectJson } from './state/persistence';
 import { useProjectStore } from './state/useProjectStore';
 import {
-  generateAs9102Form3Workbook,
+  generateAs9102FullFairWorkbook,
   generateInspectionCsv,
   generateShopSheetWorkbook,
   triggerFileDownload,
@@ -27,10 +29,17 @@ function isEditableElement(target: EventTarget | null): boolean {
 export default function App() {
   const store = useProjectStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [fairModalOpen, setFairModalOpen] = useState(false);
+  const [fairModalTab, setFairModalTab] = useState<'form1' | 'form2' | 'template'>('form1');
   const workspaceRef = useRef<HTMLDivElement>(null);
   const canvasHandleRef = useRef<DrawingCanvasHandle>(null);
 
-  // Full CAD keyboard shortcuts (V/B/C, Ctrl+Z/Y, Delete/Backspace, Arrow nudge, Escape)
+  const openFairForms = useCallback((tab: 'form1' | 'form2' | 'template') => {
+    setFairModalTab(tab);
+    setFairModalOpen(true);
+  }, []);
+
+  // Full CAD keyboard shortcuts (V/B/C/A, Ctrl+Z/Y, Delete/Backspace, Arrow nudge, Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -53,13 +62,17 @@ export default function App() {
       if (e.key === 'Escape') {
         if (settingsOpen) {
           setSettingsOpen(false);
+        } else if (fairModalOpen) {
+          setFairModalOpen(false);
+        } else if (store.autoCandidates.length > 0) {
+          store.dismissAutoCandidates();
         } else if (store.selectedIds.length > 0) {
           store.setSelectedIds([]);
         }
         return;
       }
 
-      if (isEditableElement(e.target) || settingsOpen) return;
+      if (isEditableElement(e.target) || settingsOpen || fairModalOpen) return;
 
       const lower = e.key.toLowerCase();
       if (!mod && lower === 'v') {
@@ -72,6 +85,10 @@ export default function App() {
       }
       if (!mod && lower === 'c') {
         store.setTool('box');
+        return;
+      }
+      if (!mod && lower === 'a') {
+        store.setTool('auto-area');
         return;
       }
 
@@ -98,7 +115,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [settingsOpen, store]);
+  }, [fairModalOpen, settingsOpen, store]);
 
   const handleSplitterPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -154,13 +171,18 @@ export default function App() {
   const handleExportAs9102 = async () => {
     store.setIsExporting(true);
     try {
-      const bytes = await generateAs9102Form3Workbook(store.fairHeader, store.balloons);
+      const bytes = await generateAs9102FullFairWorkbook(
+        store.fairHeader,
+        store.fairForm1,
+        store.fairForm2,
+        store.balloons
+      );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const blob = new Blob([new Uint8Array(bytes)], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
-      triggerFileDownload(blob, `${stem}_AS9102_Form3.xlsx`);
-      store.notify('Exported AS9102 Rev C Form 3 workbook.', 'success');
+      triggerFileDownload(blob, `${stem}_AS9102_FAIR_Package.xlsx`);
+      store.notify('Exported full 3-tab AS9102 Rev C FAIR workbook (Forms 1–3).', 'success');
     } catch (err) {
       store.notify(
         err instanceof Error ? err.message : 'Failed to export AS9102 Excel file.',
@@ -178,14 +200,15 @@ export default function App() {
         store.fairHeader,
         store.balloons,
         store.tolerances,
-        store.fileName
+        store.fileName,
+        store.shopTemplate
       );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const blob = new Blob([new Uint8Array(bytes)], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
       triggerFileDownload(blob, `${stem}_Shop_Inspection.xlsx`);
-      store.notify('Exported Shop Floor Inspection workbook.', 'success');
+      store.notify('Exported Shop Floor Inspection workbook with live Pass/Fail.', 'success');
     } catch (err) {
       store.notify(
         err instanceof Error ? err.message : 'Failed to export Shop Sheet Excel file.',
@@ -208,6 +231,9 @@ export default function App() {
     downloadProjectJson({
       fileName: store.fileName,
       fairHeader: store.fairHeader,
+      fairForm1: store.fairForm1,
+      fairForm2: store.fairForm2,
+      shopTemplate: store.shopTemplate,
       tolerances: store.tolerances,
       zoneGrid: store.zoneGrid,
       balloonStyle: store.balloonStyle,
@@ -247,6 +273,13 @@ export default function App() {
         tolerances={store.tolerances}
         balloonCount={store.balloons.length}
         isExporting={store.isExporting}
+        isAutoDetecting={store.isAutoDetecting}
+        hasDiffOverlay={Boolean(store.previousPdfDoc)}
+        diffOverlayEnabled={store.diffOverlayEnabled}
+        shopSampleCount={store.shopTemplate.sampleCount}
+        onAutoDetectPage={() => void canvasHandleRef.current?.runAutoDetectPage()}
+        onToggleDiffOverlay={() => store.setDiffOverlayEnabled((v) => !v)}
+        onOpenFairForms={openFairForms}
         onOpenFile={store.openDrawingFile}
         onSwapRevision={store.swapPdfRevision}
         onLoadProjectJson={store.loadProjectJsonFile}
@@ -274,12 +307,27 @@ export default function App() {
             onChangeZoom={store.setZoom}
             tool={store.tool}
             ocrRotation={store.ocrRotation}
+            tolerances={store.tolerances}
             balloons={store.balloons}
             balloonStyle={store.balloonStyle}
             zoneGrid={store.zoneGrid}
             selectedIds={store.selectedIds}
             isLoadingDoc={store.isLoadingDoc}
             isOcrRunning={store.isOcrRunning}
+            previousPdfDoc={store.previousPdfDoc}
+            previousFileName={store.previousFileName}
+            diffOverlayEnabled={store.diffOverlayEnabled}
+            onToggleDiffOverlay={() => store.setDiffOverlayEnabled((v) => !v)}
+            diffOpacity={store.diffOpacity}
+            onChangeDiffOpacity={store.setDiffOpacity}
+            onClearDiffOverlay={store.clearDiffOverlay}
+            autoCandidates={store.autoCandidates}
+            isAutoDetecting={store.isAutoDetecting}
+            onSetAutoDetecting={store.setIsAutoDetecting}
+            onSetAutoCandidates={store.setAutoCandidates}
+            onToggleAutoCandidate={store.toggleAutoCandidate}
+            onCommitAutoCandidates={store.commitAutoCandidates}
+            onDismissAutoCandidates={store.dismissAutoCandidates}
             recentSessions={store.recentSessions}
             resumeCandidate={store.resumeCandidate}
             onResumeSession={store.resumeSession}
@@ -341,6 +389,8 @@ export default function App() {
             onReorderBalloon={store.reorderBalloon}
             onConvertRowUnits={store.convertBalloonUnitsById}
             onConvertAllUnits={store.convertAllBalloonsUnits}
+            shopSampleCount={store.shopTemplate.sampleCount}
+            onOpenFairForms={openFairForms}
           />
         </div>
       </main>
@@ -356,6 +406,25 @@ export default function App() {
         zoneGrid={store.zoneGrid}
         onChangeZoneGrid={store.setZoneGrid}
       />
+
+      <FairFormsModal
+        isOpen={fairModalOpen}
+        initialTab={fairModalTab}
+        onClose={() => setFairModalOpen(false)}
+        fairHeader={store.fairHeader}
+        onChangeFairHeader={store.patchFairHeader}
+        fairForm1={store.fairForm1}
+        onChangeFairForm1={store.setFairForm1}
+        fairForm2={store.fairForm2}
+        onChangeFairForm2={store.setFairForm2}
+        shopTemplate={store.shopTemplate}
+        onChangeShopTemplate={store.setShopTemplate}
+        onExportFullFair={handleExportAs9102}
+        onExportShopSheet={handleExportShopSheet}
+        onNotify={store.notify}
+      />
+
+      <OfflineIndicator />
 
       {store.toast && (
         <div

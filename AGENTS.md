@@ -45,12 +45,14 @@ This document tracks architecture invariants, completed milestones, known browse
 - [x] **Expanded Balloon & Zone Styling:** Vector shapes (`circle`, `hexagon`, `square`, `flag`), fill opacity, font scale, leader styles (`none`, `line`, `arrow`), and ASME/ISO zone border margin calibration rendered identically on the SVG overlay and `pdf-lib` rotation-compensated PDF exports.
 - [x] Comprehensive Vitest unit tests covering ISO 2768-1/2 brackets, unit conversion, FCF formatting, alignment/distribution, polygon shapes, arrowheads, rotated non-circular PDF exports, and grouped renumbering.
 
-### Phase 3 — Full AS9102 Rev C FAIR Package, Templates & Local Automation — NEXT UP
-- 3-tab AS9102 FAIR workbook (Forms 1, 2, 3) with synced headers.
-- Custom inspection templates (`N=1, 3, 5, 10` measured columns + Excel conditional pass/fail formatting).
-- Visual revision diff overlay (`mix-blend-mode: multiply`, Added/Modified/Deleted delta tags).
-- Local Tier A vector auto-ballooning + pluggable Tier B `AutoDetectProvider`.
-- Offline PWA caching (Service Worker + manifest).
+### Phase 3 — Full AS9102 Rev C FAIR Package, Templates, Diff, Local Auto-Ballooning & Offline PWA — COMPLETE
+- [x] **Full 3-Tab AS9102 Rev C FAIR Package:** `FairFormsModal.tsx` (`Form 1` Part Accountability + Sub-Assemblies, `Form 2` Materials/Processes/Functional Tests, `Shop Template`) and `generateAs9102FullFairWorkbook` exporting a 3-worksheet `.xlsx` where Form 2 & Form 3 Fields 1–4 stay formula-linked (`'Form 1 - Part Accountability'!A3`, etc.) to Form 1, with Delta FAIR (`Added` / `Modified` / `Deleted`) highlighting and strikethrough.
+- [x] **Customizable Shop Floor Inspection Templates:** Configurable `N = 1, 3, 5, 10` measured sample columns, column visibility/renaming, live Excel `IF(AND(MIN(...), MAX(...)))` Pass/Fail status formulas, Excel conditional formatting highlighting out-of-tolerance values in red, and `.template.json` export/import.
+- [x] **Revision Swap Visual Diff Overlay:** Swapping a PDF revision retains the prior revision in memory and composites it over the current sheet via `mix-blend-mode: multiply` (Rev A red vs. Rev B cyan) with opacity slider, quick toggle, and `Added` / `Modified` / `Deleted` Delta FAIR status tagging rendered consistently on both the SVG overlay and exported vector PDFs.
+- [x] **Local Auto-Ballooning (Zero Cloud / Zero Telemetry):**
+  - *Tier A (Vector PDFs):* `detectVectorCalloutCandidates` (`src/utils/autoBalloon.ts`) scans either a user-dragged `Auto Area (A)` or the full active sheet (`Auto Page`), strips border zone labels and title-block boilerplate, spatially clusters stacked asymmetric tolerances/limits/prefixes into single callouts across `0°` and rotated pages, and previews clickable ghost candidates for review before committing.
+  - *Tier B (Pluggable Provider Registry):* `AutoDetectProvider` interface (`registerAutoDetectProvider`) with built-in local connected-component scan fallback (`localScanAutoDetectProvider`) and clean extension hook for future lazy-loaded ONNX Runtime Web / Rust WASM models.
+- [x] **Offline-First PWA Compliance:** `vite-plugin-pwa` with precached app shell + local fonts + PDF.js worker, relative `./` manifest paths for GitHub Pages subpath safety, valid PNG icons (`192x192`, `512x512`, `maskable`, `180x180` Apple touch icon), in-app `PWAInstallButton` (Chromium prompt + iOS Safari guide), and `OfflineIndicator` banner.
 
 ---
 
@@ -61,30 +63,32 @@ This document tracks architecture invariants, completed milestones, known browse
 2. **Never detach `originalPdfBytes`:**
    - Always pass `originalPdfBytes.slice()` to `pdfjsLib.getDocument({ data })`, `PDFDocument.load(...)`, and IndexedDB `store.put(...)`.
 3. **Serialize per-canvas `page.render()` with `renderTask.cancel()`:**
-   - React 19 `<StrictMode>` runs `useEffect` twice on mount. `pdfEngine.ts` uses `activeCanvasRenders` (`WeakMap<HTMLCanvasElement, ActiveCanvasRender>`) to cancel and await any prior `RenderTask` before calling `page.render({ canvas, viewport, background: '#FFFFFF', transform })`. Never pass both `canvas` and `canvasContext` in `pdfjs-dist` v6.
+   - React 19 `<StrictMode>` runs `useEffect` twice on mount. `pdfEngine.ts` uses `activeCanvasRenders` (`WeakMap<HTMLCanvasElement, ActiveCanvasRender>`) to cancel and await any prior `RenderTask` before calling `page.render({ canvas, viewport, background: '#FFFFFF', transform })`. Never pass both `canvas` and `canvasContext` in `pdfjs-dist` v6. Both `canvasRef` and `prevCanvasRef` (diff overlay) share this safe per-canvas queue.
 4. **DPR clamping for D/E-size engineering prints:**
    - `renderPdfPageToCanvas` clamps `effectiveDpr` so `maxSide <= 8192` and `area <= 32_000_000`.
 5. **Normalized `0..1` visual top-left coordinates & 4-angle PDF rotation math:**
    - All balloons and capture boxes live in normalized `0..1` visual top-left space (`src/utils/coordinateMath.ts`).
    - Vector PDF export (`src/utils/exportPdf.ts`) compensates both point coordinates, polygon shapes, arrowheads, AND text rotation/centering for `0°`, `90°`, `180°`, and `270°` `/Rotate` pages.
-6. **Relative GitHub Pages paths:**
-   - Keep `base: './'` in `vite.config.ts` and `?url` worker imports so `dist/index.html` emits `./assets/...` paths with zero 404s under `/<repo>/` subpaths.
+6. **Relative GitHub Pages paths & Offline PWA:**
+   - Keep `base: './'` in `vite.config.ts`, relative `./` manifest `id`/`start_url`/`scope`/icons, and `?url` worker imports so `dist/index.html` emits `./assets/...` and `./manifest.webmanifest` with zero 404s under `/<repo>/` subpaths. Keep Workbox strictly offline with zero external CDN runtime caches.
 
 ---
 
 ## 5. Key File Map
 
-- `src/types.ts` — Core schemas (`BalloonItem`, `FairHeader`, `ToleranceDefaults`, `ZoneGridConfig`, `BalloonStyle`, `NumberingConfig`, `StoredSessionRecord`, `ProjectFileV1`).
-- `src/state/useProjectStore.ts` — Central workspace state, 80-step Undo/Redo history, multi-select/alignment/grouping, print unit auto-detection, live Min/Max recalc, IndexedDB auto-save, theme/layout persistence.
-- `src/state/persistence.ts` — `.balloon.json` serialization/validation and local IndexedDB crash-recovery / recent sessions database.
+- `src/types.ts` — Core schemas (`BalloonItem`, `BalloonDeltaStatus`, `FairHeader`, `FairForm1Data`, `FairForm2Data`, `ShopTemplateConfig`, `AutoDetectCandidate`, `ToleranceDefaults`, `ZoneGridConfig`, `BalloonStyle`, `NumberingConfig`, `StoredSessionRecord`, `ProjectFileV1`).
+- `src/state/useProjectStore.ts` — Central workspace state, 80-step Undo/Redo history, multi-select/alignment/grouping, print unit auto-detection, live Min/Max recalc, Revision Diff state, Auto-Ballooning candidate review state, IndexedDB auto-save, theme/layout persistence.
+- `src/state/persistence.ts` — `.balloon.json` serialization/validation (including Form 1, Form 2, Shop Template, Delta tags) and local IndexedDB crash-recovery / recent sessions database.
 - `src/utils/iso2768.ts` — Complete ISO 2768-1 (`f/m/c/v` linear, broken edges, angular) and ISO 2768-2 (`H/K/L` flatness/straightness, perpendicularity, symmetry, circular runout) lookup tables.
 - `src/utils/coordinateMath.ts` — Normalized transforms, `0°/90°/180°/270°` PDF math, perimeter leader segment, arrowhead wings, polygon shape vertices, alignment/distribution math, drawing zone lookup.
 - `src/utils/dimensionParser.ts` — Callout regex/grammar parser, ASME decimal & ISO 2768 lookup, unit auto-detection, Inch ↔ mm conversion (`× 25.4`), GD&T FCF formatter, live Min/Max math.
+- `src/utils/autoBalloon.ts` — Tier A local vector PDF callout detector (border/title-block filtering + stacked tolerance clustering) and Tier B pluggable `AutoDetectProvider` registry with built-in local scan fallback.
 - `src/utils/pdfEngine.ts` — Legacy PDF.js worker loader, image-to-PDF wrapper, serialized DPR-clamped canvas renderer, vector text box extractor, local 2-sheet sample print generator.
 - `src/utils/ocrEngine.ts` — Lazy `tesseract.js` Web Worker with `2.5x` upscale, `'auto'` vertical confidence selection (`270°` vs `90°`), `0°/90°/270°` rotation, and Otsu binarization.
-- `src/utils/exportPdf.ts` — `pdf-lib` rotation-aware vector stamping (`circle`, `hexagon`, `square`, `flag`, arrowheads, fill opacity, upright centered numerals, optional boxes).
-- `src/utils/exportExcel.ts` — `exceljs` AS9102 Rev C Form 3, Shop Floor Inspection Sheet, and CSV exporters.
-- `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SettingsModal.tsx` — Main workbench UI.
+- `src/utils/exportPdf.ts` — `pdf-lib` rotation-aware vector stamping (`circle`, `hexagon`, `square`, `flag`, arrowheads, fill opacity, Delta FAIR colors, upright centered numerals, optional boxes).
+- `src/utils/exportExcel.ts` — `exceljs` full 3-tab AS9102 Rev C FAIR (Forms 1–3 with cross-sheet synced formulas), customizable Shop Inspection Sheet (`N=1/3/5/10`, live Pass/Fail formulas & OOT conditional formatting), template JSON serializer, and CSV exporter.
+- `src/hooks/usePWAInstall.ts` & `src/components/PWAInstallButton.tsx` — Standalone detection, Chromium `beforeinstallprompt` install button, iOS Safari install guide, and offline status indicator.
+- `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SettingsModal.tsx`, `FairFormsModal.tsx` — Main workbench UI.
 
 ---
 
@@ -93,5 +97,5 @@ This document tracks architecture invariants, completed milestones, known browse
 ```bash
 npx tsc --noEmit   # Zero strict TypeScript errors
 npm test           # Vitest unit & integration suite (all passing)
-npm run build      # Confirm dist/index.html uses relative ./assets/ paths
+npm run build      # Confirm dist/index.html uses relative ./assets/ paths & emits sw.js + manifest.webmanifest
 ```

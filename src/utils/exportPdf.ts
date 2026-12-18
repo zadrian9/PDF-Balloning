@@ -98,15 +98,29 @@ export async function exportBalloonedPdfBytes(
   const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const pages = pdfDoc.getPages();
 
-  const strokeColor = parseHexToRgb(style.strokeColor);
+  const defaultStrokeColor = parseHexToRgb(style.strokeColor);
   const fillColor = parseHexToRgb(style.fillColor);
-  const textColor = parseHexToRgb(style.textColor);
+  const defaultTextColor = parseHexToRgb(style.textColor);
+  const deltaColorMap = {
+    Added: parseHexToRgb('#059669'),
+    Modified: parseHexToRgb('#D97706'),
+    Deleted: parseHexToRgb('#64748B'),
+  };
   const radiusPt = Math.max(7, Math.min(28, style.radiusPx));
   const fontScale = Math.max(0.7, Math.min(1.3, style.fontScale ?? 1));
 
   for (const item of balloons) {
     const pageIdx = item.page - 1;
     if (pageIdx < 0 || pageIdx >= pages.length) continue;
+
+    const strokeColor =
+      item.deltaStatus && item.deltaStatus in deltaColorMap
+        ? deltaColorMap[item.deltaStatus]
+        : defaultStrokeColor;
+    const textColor =
+      item.deltaStatus && item.deltaStatus in deltaColorMap
+        ? deltaColorMap[item.deltaStatus]
+        : defaultTextColor;
 
     const page = pages[pageIdx];
     const { width: pageW, height: pageH } = page.getSize();
