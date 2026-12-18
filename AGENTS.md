@@ -77,6 +77,13 @@ This document tracks architecture invariants, completed milestones, known browse
 4. [x] **Per-Sheet Rotate (`90° CW / CCW`):** Toolbar sheet rotation controls (`rotateCurrentSheet` + `rotatePdfPageBytes` + `rotateNormalizedPoint`/`Rect`) that update the active PDF page's native `/Rotate` entry while transforming all balloons, capture boxes, leader targets, zones, and revision clouds on that sheet in sync.
 5. [x] **Printable Vector PDF FAIR & Shop Report (`src/utils/exportPdfReport.ts`):** Multi-page landscape Letter vector PDF summary report (Page 1 Form 1 + Form 2 + KPIs + sign-off boxes, Page 2+ paginated Form 3/Shop characteristic table with PASS/FAIL badges and GD&T ASCII-safe text), available standalone and bundled inside Full Inspection Package `.zip`.
 
+### Phase 6 — AI Agent, WebMCP, Headless CLI & Local MCP Support — COMPLETE
+1. [x] **Machine-Readable Docs & Schema:** Published `public/llms.txt` (linked in `index.html`) and Draft 2020-12 `public/balloon-project.schema.json` (both precached by PWA Workbox).
+2. [x] **In-Browser Agent API & WebMCP (`src/utils/agentBridge.ts`):** Mounted `window.printBalloon` and auto-registered 10 W3C WebMCP tools on `navigator.modelContext` (when available) with clean teardown and live store controller ref.
+3. [x] **Local Headless CLI & Zero-Dependency MCP Server (`src/cli/`):** Added shared pure headless tools (`agentTools.ts`), `npm run cli` (`printballoon-cli.ts`), and stdio JSON-RPC 2.0 `npm run mcp` (`printballoon-mcp.ts`) for Claude Code, Cursor, Gemini CLI, and Codex.
+4. [x] **Toolbar Responsive Overflow Fix (`Toolbar.tsx`, `src/index.css`):** Locked Left/Right toolbar groups with `shrink-0`, made Center `flex-1 min-w-0 overflow-x-auto no-scrollbar`, defined `.no-scrollbar`, and tightened responsive label breakpoints so buttons never overlap or clip `Export`.
+5. [x] **Public Repo & GitHub Pages CI Readiness:** Added `README.md`, updated `.github/workflows/deploy.yml` to Node 22 with lockfile-tolerant `npm ci` / `npm install`, added `dev-dist/` and `.aistudio/` to `.gitignore`, and removed the conflicting `esbuild` devDependency so clean CI installs succeed.
+
 ---
 
 ## 4. Critical Engineering Gotchas (Do Not Regress!)
@@ -94,14 +101,17 @@ This document tracks architecture invariants, completed milestones, known browse
    - Vector PDF export (`src/utils/exportPdf.ts`) compensates both point coordinates, polygon shapes, arrowheads, AND text rotation/centering for `0°`, `90°`, `180°`, and `270°` `/Rotate` pages.
 6. **Relative GitHub Pages paths & Offline PWA:**
    - Keep `base: './'` in `vite.config.ts`, relative `./` manifest `id`/`start_url`/`scope`/icons, and `?url` worker imports so `dist/index.html` emits `./assets/...` and `./manifest.webmanifest` with zero 404s under `/<repo>/` subpaths. Keep Workbox strictly offline with zero external CDN runtime caches.
+7. **Do not pin legacy `esbuild` alongside Vite 8.4+:**
+   - `vite@8.4+` declares `peerOptional esbuild@"^0.27.0 || ^0.28.0"`. Pinning an older `esbuild` (such as `^0.25.0`) in `package.json` causes `npm install` to fail with `ERESOLVE` on GitHub Actions. Let Vite manage its own bundler dependencies.
 
 ---
 
 ## 5. Key File Map
 
+- `README.md` & `.github/workflows/deploy.yml` — Public project documentation (features, keyboard shortcuts, AI agent/CLI/MCP usage, local dev) and Node 22 GitHub Pages deployment workflow.
 - `public/ocr/` — Self-hosted, air-gapped Tesseract OCR assets (`worker.min.js`, `tesseract-core-*-lstm.wasm.js`, `eng.traineddata.gz`), precached locally by PWA Workbox with zero external CDN requests.
 - `src/types.ts` — Core schemas (`BalloonItem` with optional `leaderTarget`, `RevisionCloud`, `BalloonDeltaStatus`, `FairHeader`, `FairForm1Data`, `FairForm2Data`, `ShopTemplateConfig`, `AutoDetectCandidate`, `ToleranceDefaults`, `ZoneGridConfig`, `BalloonStyle`, `NumberingConfig`, `StoredSessionRecord`, `ProjectFileV1`).
-- `src/state/useProjectStore.ts` — Central workspace state, 80-step Undo/Redo history (including `revisionClouds` & manual leaders), multi-select/alignment/grouping, print unit & title-block auto-extraction, CMM CSV import, inline re-parse, live Min/Max recalc, Revision Diff state, Auto-Ballooning candidate review state, IndexedDB auto-save, theme/layout persistence.
+- `src/state/useProjectStore.ts` — Central workspace state, 80-step Undo/Redo history (including `revisionClouds` & manual leaders), multi-select/alignment/grouping, print unit & title-block auto-extraction, per-sheet rotation (`rotateCurrentSheet`), programmatic agent actions (`loadProjectJsonText`, `importCmmCsvText`, `addProgrammaticBalloon`), CMM CSV import, inline re-parse, live Min/Max recalc, Revision Diff state, Auto-Ballooning candidate review state, IndexedDB auto-save, theme/layout persistence.
 - `src/state/persistence.ts` — `.balloon.json` serialization/validation (including Form 1, Form 2, Shop Template, Delta tags, manual leaders, Revision Clouds) and local IndexedDB crash-recovery / recent sessions database.
 - `src/utils/iso2768.ts` & `src/utils/iso286.ts` — Complete ISO 2768-1/2 general tolerance tables and ISO 286-1/2 hole & shaft fit calculators (`H7`, `g6`, `JS7`, `K7`, `P7`, `H7/g6` up to `500 mm`).
 - `src/utils/coordinateMath.ts` — Normalized transforms, `0°/90°/180°/270°` PDF math, per-sheet `±90°` point/rect rotation (`rotateNormalizedPoint`/`Rect`), perimeter & point leader segments, arrowhead wings, scalloped revision cloud SVG paths (`buildRevisionCloudPath`), polygon shape vertices, alignment/distribution math, drawing zone lookup.
@@ -116,14 +126,18 @@ This document tracks architecture invariants, completed milestones, known browse
 - `src/utils/exportPdf.ts`, `src/utils/exportPdfReport.ts` & `src/utils/exportBatch.ts` — `pdf-lib` rotation-aware vector stamping (balloons, manual leaders, scalloped revision clouds), multi-page printable vector PDF FAIR & Shop report generator, and `jszip` batch / complete FAIR package ZIP builders.
 - `src/utils/exportExcel.ts` — `exceljs` full 3-tab AS9102 Rev C FAIR (Forms 1–3 with cross-sheet synced formulas), customizable Shop Inspection Sheet (`N=1/3/5/10`, live Pass/Fail formulas & OOT conditional formatting), template JSON serializer, and CSV exporter.
 - `src/hooks/usePWAInstall.ts` & `src/components/PWAInstallButton.tsx` — Standalone detection, Chromium `beforeinstallprompt` install button, iOS Safari install guide, and offline status indicator.
-- `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SheetThumbnailDrawer.tsx`, `SettingsModal.tsx`, `FairFormsModal.tsx`, `FairReadinessModal.tsx`, `ShortcutsModal.tsx` — Main workbench UI (including USB Digital Gage Mode, FAIR Readiness Audit modal, per-sheet rotation, Quality Summary Bar, inline Re-parse, Revision Cloud editor, multi-sheet thumbnails, and `?` shortcuts modal).
+- `public/llms.txt` & `public/balloon-project.schema.json` — Machine-readable AI agent reference and Draft 2020-12 JSON Schema for `.balloon.json` files.
+- `src/utils/agentBridge.ts` — In-browser `window.printBalloon` automation API and W3C WebMCP (`navigator.modelContext`) tool registration bridge.
+- `src/cli/agentTools.ts`, `src/cli/printballoon-cli.ts`, `src/cli/printballoon-mcp.ts` — Local zero-cloud headless CLI (`npm run cli`) and stdio JSON-RPC 2.0 MCP server (`npm run mcp`).
+- `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SheetThumbnailDrawer.tsx`, `SettingsModal.tsx`, `FairFormsModal.tsx`, `FairReadinessModal.tsx`, `ShortcutsModal.tsx` — Main workbench UI (including USB Digital Gage Mode, FAIR Readiness Audit modal, per-sheet rotation, Quality Summary Bar, inline Re-parse, Revision Cloud editor, multi-sheet thumbnails, and `?` 3-tab Help & Reference modal covering General Use, Keyboard Shortcuts, and AI Agent automation).
 
 ---
 
 ## 6. Verification Checklist (Run Before Every Commit)
 
 ```bash
-npx tsc --noEmit   # Zero strict TypeScript errors
-npm test           # Vitest unit & integration suite (all passing)
-npm run build      # Confirm dist/index.html uses relative ./assets/ paths & emits sw.js + manifest.webmanifest
+npx tsc --noEmit                      # Zero strict TypeScript errors
+npm test                              # Vitest unit & integration suite (9 suites / 77 tests passing)
+npm run cli -- parse "Ø25 H7"         # Local headless CLI smoke check
+npm run build                         # Confirm dist/index.html uses relative ./assets/ paths & emits sw.js + manifest.webmanifest
 ```

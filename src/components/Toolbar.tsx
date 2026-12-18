@@ -223,7 +223,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       />
 
       {/* Left: Brand + Document + Undo/Redo */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         <span className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 pr-2 border-r border-slate-200 dark:border-slate-800">
           PrintBalloon
         </span>
@@ -235,7 +235,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           title="Open PDF drawing, raster scan, or .balloon.json"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          <span>Open</span>
+          <span className="hidden sm:inline">Open</span>
         </button>
 
         {hasDocument && (
@@ -246,7 +246,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Swap PDF revision underneath existing balloons and launch Red/Cyan Visual Diff"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Swap Rev</span>
+            <span className="hidden 2xl:inline">Swap Rev</span>
           </button>
         )}
 
@@ -262,7 +262,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Toggle Red/Cyan Visual Revision Diff overlay"
           >
             <GitCompareArrows className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Diff</span>
+            <span className="hidden 2xl:inline">Diff</span>
           </button>
         )}
 
@@ -322,7 +322,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       </div>
 
       {/* Center: Tool Mode + OCR Rotation + Page + Zoom / Fit */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+      <div className="flex-1 min-w-0 flex items-center justify-start 2xl:justify-center gap-1.5 overflow-x-auto no-scrollbar px-1">
         <div
           className="inline-flex items-center p-0.5 rounded-md bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shrink-0"
           role="group"
@@ -331,7 +331,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <button
             type="button"
             onClick={() => onChangeTool('select')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tool === 'select'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -339,12 +339,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Select, multi-select marquee, drag, and resize boxes (V)"
           >
             <MousePointer2 className="w-3.5 h-3.5" />
-            <span>Select</span>
+            <span className="hidden xl:inline">Select</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTool('balloon')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tool === 'balloon'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -352,12 +352,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Click anywhere on print to place numbered balloon (B)"
           >
             <PlusCircle className="w-3.5 h-3.5" />
-            <span>Balloon</span>
+            <span className="hidden xl:inline">Balloon</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTool('box')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tool === 'box'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -365,12 +365,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Drag box around callout to extract vector text or local OCR (C)"
           >
             <ScanText className="w-3.5 h-3.5" />
-            <span>Box Capture</span>
+            <span className="hidden lg:inline">Box Capture</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTool('auto-area')}
-            className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-7 px-2 text-xs font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tool === 'auto-area'
                 ? 'bg-emerald-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -378,7 +378,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Drag area to locally auto-detect dimensional callouts for review (A)"
           >
             <ScanSearch className="w-3.5 h-3.5" />
-            <span>Auto Area</span>
+            <span className="hidden lg:inline">Auto Area</span>
           </button>
           <button
             type="button"
@@ -391,7 +391,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Drag scalloped Revision Cloud around drawing changes (R)"
           >
             <Cloud className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Cloud</span>
+            <span className="hidden 2xl:inline">Cloud</span>
           </button>
         </div>
 
@@ -400,7 +400,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             disabled={isAutoDetecting}
             onClick={onAutoDetectPage}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-2 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="Locally detect all dimensional callouts on the active sheet for review"
           >
             {isAutoDetecting ? (
@@ -408,16 +408,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span className="hidden lg:inline">Auto Page</span>
+            <span className="hidden xl:inline">Auto Page</span>
           </button>
         )}
 
         {/* OCR Rotation Selector (Auto / 0° / 90° / 270°) */}
         <div
-          className="inline-flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0"
+          className="inline-flex items-center gap-1 pl-1.5 border-l border-slate-200 dark:border-slate-800 shrink-0"
           title="OCR orientation: Auto automatically compares 270° and 90° on tall vertical callouts"
         >
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          <span className="hidden 2xl:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
             OCR
           </span>
           <select
@@ -565,25 +565,25 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       </div>
 
       {/* Right: FAIR Forms, Settings, PWA Install, Split Layout, Theme, Export */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-200 dark:border-slate-800">
         <button
           type="button"
           onClick={() => onOpenFairForms('form1')}
-          className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="AS9102 Form 1 (Part Accountability), Form 2 (Materials & Processes), and Shop Template Editor"
         >
           <ClipboardList className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">FAIR Forms</span>
+          <span className="hidden 2xl:inline">FAIR Forms</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="Title-block tolerances, ISO 2768, zone grid, and balloon styling"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Settings</span>
+          <span className="hidden 2xl:inline">Settings</span>
           <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
             {tolShortLabel}
           </span>
@@ -613,8 +613,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           type="button"
           onClick={onOpenShortcuts}
           className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
-          title="Keyboard shortcuts (?)"
-          aria-label="Keyboard shortcuts"
+          title="Help, keyboard shortcuts & AI agent guide (?)"
+          aria-label="Help and Reference"
         >
           <HelpCircle className="w-4 h-4" />
         </button>

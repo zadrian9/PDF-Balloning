@@ -22,6 +22,7 @@ import {
 } from './utils/exportBatch';
 import { exportBalloonedPdfBytes, exportSingleSheetPdfBytes } from './utils/exportPdf';
 import { generatePrintableFairPdfReport } from './utils/exportPdfReport';
+import { registerAgentBridge, type AgentBridgeController } from './utils/agentBridge';
 
 function safeExportStem(partNumber: string, fileName: string): string {
   const raw = (partNumber || fileName || 'print_inspection').replace(/\.[^.]+$/, '');
@@ -393,6 +394,58 @@ export default function App() {
     });
     store.notify('Saved .balloon.json project file.', 'success');
   };
+
+  // Expose live `window.printBalloon` & W3C WebMCP tools without re-registering on every render
+  const agentControllerRef = useRef<AgentBridgeController | null>(null);
+  agentControllerRef.current = {
+    getSnapshot: () => ({
+      hasDocument: Boolean(store.pdfDoc),
+      fileName: store.fileName,
+      pageCount: store.pageCount,
+      currentPage: store.currentPage,
+      fairHeader: store.fairHeader,
+      fairForm1: store.fairForm1,
+      fairForm2: store.fairForm2,
+      shopTemplate: store.shopTemplate,
+      tolerances: store.tolerances,
+      zoneGrid: store.zoneGrid,
+      balloonStyle: store.balloonStyle,
+      numbering: store.numbering,
+      balloons: store.balloons,
+      revisionClouds: store.revisionClouds,
+      selectedIds: store.selectedIds,
+    }),
+    loadSampleDrawing: store.loadSampleDrawing,
+    addProgrammaticBalloon: store.addProgrammaticBalloon,
+    updateBalloonField: store.updateBalloonField,
+    updateBalloonMeasuredValue: store.updateBalloonMeasuredValue,
+    deleteBalloon: store.deleteBalloon,
+    importCmmCsvText: store.importCmmCsvText,
+    renumberBalloons: store.renumberBalloons,
+    patchFairHeader: store.patchFairHeader,
+    setFairForm1: store.setFairForm1,
+    loadProjectJsonText: store.loadProjectJsonText,
+    rotateCurrentSheet: store.rotateCurrentSheet,
+    setCurrentPage: store.setCurrentPage,
+    focusBalloonById: (id) => {
+      store.selectBalloonAndFocusPage(id, false);
+      canvasHandleRef.current?.focusBalloon(id);
+    },
+    exportAs9102: handleExportAs9102,
+    exportShopSheet: handleExportShopSheet,
+    exportPdfReport: handleExportPdfReport,
+    exportBalloonedPdf: handleExportPdf,
+    exportFullPackageZip: handleExportFullPackageZip,
+  };
+
+  useEffect(() => {
+    return registerAgentBridge(() => {
+      if (!agentControllerRef.current) {
+        throw new Error('PrintBalloon agent controller is not initialized.');
+      }
+      return agentControllerRef.current;
+    });
+  }, []);
 
   const isTopBottom = store.splitOrientation === 'horizontal';
   const primaryPct = `${Math.round(store.splitRatio * 100)}%`;

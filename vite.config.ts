@@ -24,6 +24,8 @@ export default defineConfig(() => {
           'ocr/tesseract-core-lstm.wasm.js',
           'ocr/tesseract-core-simd-lstm.wasm.js',
           'ocr/tesseract-core-relaxedsimd-lstm.wasm.js',
+          'llms.txt',
+          'balloon-project.schema.json',
         ],
         manifest: {
           id: './',

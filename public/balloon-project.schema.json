@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "./balloon-project.schema.json",
+  "title": "PrintBalloon Project File (.balloon.json)",
+  "description": "Portable, 100% local project format for PrintBalloon technical drawing ballooning and AS9102 Rev C First Article Inspection Reports (FAIR).",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "savedAt",
+    "fileName",
+    "fairHeader",
+    "tolerances",
+    "zoneGrid",
+    "balloonStyle",
+    "balloons"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "savedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 timestamp when the project was serialized."
+    },
+    "fileName": {
+      "type": "string",
+      "description": "Original PDF or raster drawing filename."
+    },
+    "fairHeader": {
+      "type": "object",
+      "description": "AS9102 Rev C Header Fields 1-4 synced across Forms 1, 2, and 3.",
+      "required": ["partNumber", "partName", "serialNumber", "fairIdentifier"],
+      "properties": {
+        "partNumber": { "type": "string" },
+        "partName": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "fairIdentifier": { "type": "string" }
+      }
+    },
+    "fairForm1": {
+      "type": "object",
+      "description": "AS9102 Rev C Form 1 — Part Number Accountability.",
+      "properties": {
+        "partRevisionLevel": { "type": "string" },
+        "drawingNumber": { "type": "string" },
+        "drawingRevisionLevel": { "type": "string" },
+        "additionalChanges": { "type": "string" },
+        "mfgProcessRef": { "type": "string" },
+        "organizationName": { "type": "string" },
+        "supplierCode": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "detailOrAssembly": { "type": "string", "enum": ["Detail", "Assembly"] },
+        "faiType": { "type": "string", "enum": ["Full", "Partial"] },
+        "baselinePartNumber": { "type": "string" },
+        "partialFaiReason": { "type": "string" },
+        "subAssemblies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "partNumber", "partName", "partType", "fairIdentifier"],
+            "properties": {
+              "id": { "type": "string" },
+              "partNumber": { "type": "string" },
+              "partName": { "type": "string" },
+              "partType": { "type": "string", "enum": ["Detail", "Sub-Assembly", "Standard"] },
+              "fairIdentifier": { "type": "string" }
+            }
+          }
+        },
+        "faiComplete": { "type": "boolean" },
+        "comments": { "type": "string" },
+        "preparedBy": { "type": "string" },
+        "preparedDate": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "reviewedDate": { "type": "string" },
+        "customerApprovedBy": { "type": "string" },
+        "customerApprovedDate": { "type": "string" }
+      }
+    },
+    "fairForm2": {
+      "type": "object",
+      "description": "AS9102 Rev C Form 2 — Product Accountability (Materials, Special Processes, Functional Tests).",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "category", "name", "specification"],
+            "properties": {
+              "id": { "type": "string" },
+              "category": { "type": "string", "enum": ["Material", "Special Process", "Functional Test"] },
+              "name": { "type": "string" },
+              "specification": { "type": "string" },
+              "code": { "type": "string" },
+              "supplier": { "type": "string" },
+              "customerApproval": { "type": "string", "enum": ["Yes", "No", "N/A"] },
+              "certNumber": { "type": "string" },
+              "functionalTestNo": { "type": "string" },
+              "acceptanceReportNo": { "type": "string" },
+              "comments": { "type": "string" }
+            }
+          }
+        },
+        "preparedBy": { "type": "string" },
+        "preparedDate": { "type": "string" }
+      }
+    },
+    "shopTemplate": {
+      "type": "object",
+      "description": "Customizable Shop Floor Inspection Sheet configuration.",
+      "properties": {
+        "templateName": { "type": "string" },
+        "sampleCount": { "type": "integer", "enum": [1, 3, 5, 10] },
+        "includePassFailFormulas": { "type": "boolean" },
+        "highlightOutOfTolerance": { "type": "boolean" },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "visible"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "visible": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "tolerances": {
+      "type": "object",
+      "required": ["mode", "units", "decimal", "angleDeg", "isoLinearClass", "isoGeoClass"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["asme-decimal", "iso-2768"] },
+        "units": { "type": "string", "enum": ["in", "mm"] },
+        "unitPreference": { "type": "string", "enum": ["auto", "in", "mm"] },
+        "decimal": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number" },
+            "xx": { "type": "number" },
+            "xxx": { "type": "number" },
+            "xxxx": { "type": "number" }
+          }
+        },
+        "angleDeg": { "type": "number" },
+        "isoLinearClass": { "type": "string", "enum": ["f", "m", "c", "v"] },
+        "isoGeoClass": { "type": "string", "enum": ["H", "K", "L"] }
+      }
+    },
+    "zoneGrid": {
+      "type": "object",
+      "required": ["cols", "rows"],
+      "properties": {
+        "cols": { "type": "array", "items": { "type": "string" } },
+        "rows": { "type": "array", "items": { "type": "string" } },
+        "marginLeft": { "type": "number", "minimum": 0, "maximum": 0.45 },
+        "marginRight": { "type": "number", "minimum": 0, "maximum": 0.45 },
+        "marginTop": { "type": "number", "minimum": 0, "maximum": 0.45 },
+        "marginBottom": { "type": "number", "minimum": 0, "maximum": 0.45 }
+      }
+    },
+    "balloonStyle": {
+      "type": "object",
+      "required": ["shape", "radius", "borderColor", "fillColor", "textColor", "leaderStyle", "showBoxesOnExport"],
+      "properties": {
+        "shape": { "type": "string", "enum": ["circle", "hexagon", "square", "flag"] },
+        "radius": { "type": "number", "minimum": 6, "maximum": 36 },
+        "borderColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "fillColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "fillOpacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "textColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "fontScale": { "type": "number", "minimum": 0.6, "maximum": 1.6 },
+        "leaderStyle": { "type": "string", "enum": ["none", "line", "arrow"] },
+        "showBoxesOnExport": { "type": "boolean" }
+      }
+    },
+    "numbering": {
+      "type": "object",
+      "properties": {
+        "subNumberStyle": { "type": "string", "enum": ["decimal", "alpha"] },
+        "freezeNumbering": { "type": "boolean" }
+      }
+    },
+    "balloons": {
+      "type": "array",
+      "description": "AS9102 Form 3 characteristics and normalized 0..1 visual top-left drawing coordinates.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "charNo",
+          "page",
+          "x",
+          "y",
+          "source",
+          "refLocation",
+          "designator",
+          "requirement",
+          "results",
+          "tooling",
+          "ncrNumber",
+          "comments",
+          "qty",
+          "featureType",
+          "nominal",
+          "tolPlus",
+          "tolMinus",
+          "min",
+          "max",
+          "units",
+          "inspectionMethod",
+          "measuredValues"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "charNo": { "type": "string", "description": "Characteristic number (e.g. '1', '5.1', '5A')." },
+          "groupId": { "type": "string" },
+          "page": { "type": "integer", "minimum": 1 },
+          "x": { "type": "number", "minimum": 0, "maximum": 1, "description": "Normalized visual X from left edge (0..1)." },
+          "y": { "type": "number", "minimum": 0, "maximum": 1, "description": "Normalized visual Y from top edge (0..1)." },
+          "box": {
+            "type": "object",
+            "required": ["x", "y", "w", "h"],
+            "properties": {
+              "x": { "type": "number", "minimum": 0, "maximum": 1 },
+              "y": { "type": "number", "minimum": 0, "maximum": 1 },
+              "w": { "type": "number", "minimum": 0, "maximum": 1 },
+              "h": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "leaderTarget": {
+            "type": "object",
+            "required": ["x", "y"],
+            "properties": {
+              "x": { "type": "number", "minimum": 0, "maximum": 1 },
+              "y": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "source": { "type": "string", "enum": ["manual", "pdf-text", "ocr", "auto"] },
+          "deltaStatus": { "type": "string", "enum": ["", "Added", "Modified", "Deleted"] },
+          "refLocation": { "type": "string" },
+          "designator": { "type": "string", "enum": ["", "Critical", "Major", "Key", "Safety", "Minor"] },
+          "requirement": { "type": "string" },
+          "results": { "type": "string" },
+          "tooling": { "type": "string" },
+          "ncrNumber": { "type": "string" },
+          "comments": { "type": "string" },
+          "qty": { "type": "string" },
+          "featureType": {
+            "type": "string",
+            "enum": ["Linear", "Diameter", "Radius", "Chamfer", "Angle", "Thread", "GD&T", "Surface", "Note"]
+          },
+          "nominal": { "type": "string" },
+          "tolPlus": { "type": "string" },
+          "tolMinus": { "type": "string" },
+          "min": { "type": "string" },
+          "max": { "type": "string" },
+          "units": { "type": "string", "enum": ["in", "mm", "deg", ""] },
+          "inspectionMethod": { "type": "string" },
+          "measuredValues": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "revisionClouds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "page", "rect", "label", "color"],
+        "properties": {
+          "id": { "type": "string" },
+          "page": { "type": "integer", "minimum": 1 },
+          "rect": {
+            "type": "object",
+            "required": ["x", "y", "w", "h"],
+            "properties": {
+              "x": { "type": "number", "minimum": 0, "maximum": 1 },
+              "y": { "type": "number", "minimum": 0, "maximum": 1 },
+              "w": { "type": "number", "minimum": 0, "maximum": 1 },
+              "h": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "label": { "type": "string" },
+          "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        }
+      }
+    }
+  }
+}

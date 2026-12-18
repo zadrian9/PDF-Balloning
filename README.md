@@ -67,6 +67,36 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 
 ---
 
+## AI Agent & Automation Support (100% Local)
+
+PrintBalloon supports both browser-based and terminal/desktop AI agents without compromising air-gapped print privacy:
+
+- **Machine-Readable Docs & Schema:** Served directly at `./llms.txt` and `./balloon-project.schema.json` (Draft 2020-12 JSON Schema for `.balloon.json`).
+- **In-Browser Agent API & WebMCP:** Exposes `window.printBalloon` and registers W3C **WebMCP** tools (`navigator.modelContext`) so browser agents can inspect state, parse ASME/ISO 2768/ISO 286 callouts, add/edit balloons, record measurements, import CMM CSVs, run FAIR readiness audits, and trigger local exports.
+- **Headless Local CLI:**
+  ```bash
+  npm run cli -- parse "Ø25 H7"
+  npm run cli -- audit ./part.balloon.json --strict
+  npm run cli -- import-cmm ./part.balloon.json ./cmm.csv --out ./part_measured.balloon.json
+  npm run cli -- export ./part.balloon.json --format as9102 --out ./part_FAIR.xlsx
+  npm run cli -- export ./part.balloon.json --format pdf-report --out ./part_report.pdf
+  npm run cli -- init --part "PB-1000" --name "Bracket" --callouts "Ø25 H7;4.500 ±.005" --out ./starter.balloon.json
+  ```
+- **Local MCP Server (Claude Code, Cursor, Gemini CLI, Codex):**
+  ```json
+  {
+    "mcpServers": {
+      "printballoon": {
+        "command": "npm",
+        "args": ["run", "--silent", "mcp"],
+        "cwd": "/path/to/PrintBalloon"
+      }
+    }
+  }
+  ```
+
+---
+
 ## Local Development
 
 Requires **Node.js 20.19+ or 22+**.

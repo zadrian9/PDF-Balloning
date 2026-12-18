@@ -1,10 +1,22 @@
-import React from 'react';
-import { Keyboard, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Bot,
+  Check,
+  Copy,
+  HelpCircle,
+  Keyboard,
+  ShieldCheck,
+  Terminal,
+  X,
+} from 'lucide-react';
 
 interface ShortcutsModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
+
+type HelpTab = 'general' | 'shortcuts' | 'agents';
 
 interface ShortcutRow {
   keys: string[];
@@ -34,8 +46,89 @@ const NAVIGATION_SHORTCUTS: ShortcutRow[] = [
   { keys: ['Ctrl', 'Wheel'], description: 'Smooth cursor-centered zoom in / out' },
   { keys: ['Space', 'Drag'], description: 'Pan drawing viewport (or Middle-click drag)' },
   { keys: ['Esc'], description: 'Cancel active drag, dismiss candidates, or close modal' },
-  { keys: ['?'], description: 'Toggle this keyboard shortcuts reference' },
+  { keys: ['?'], description: 'Toggle this Help & Reference window' },
 ];
+
+const WORKFLOW_STEPS = [
+  {
+    step: '1',
+    title: 'Open Drawing or Project',
+    detail:
+      'Drop any CAD vector PDF, scanned PNG/JPG/WebP, or saved .balloon.json onto the canvas (or click Open / Load Sample). Print units (Inch vs. mm) and title-block metadata auto-detect locally.',
+  },
+  {
+    step: '2',
+    title: 'Balloon & Capture Callouts',
+    detail:
+      'Use Box Capture (C) to drag around dimensions—vector PDF text extracts immediately, while scans use bundled offline OCR (switch OCR to Auto / 0° / 90° / 270° for vertical text). Use Auto Area (A) or Auto Page for local batch detection, or Balloon (B) for manual notes.',
+  },
+  {
+    step: '3',
+    title: 'Inspect & Record Measurements',
+    detail:
+      'Switch between AS9102 Form 3 and Shop Sheet (1–10 sample columns) in the inspection table. Enable Gage Mode for USB calipers/micrometers (Enter advances and centers the next balloon), or click Import CMM CSV to merge CMM/Keyence/Mitutoyo exports by Characteristic No.',
+  },
+  {
+    step: '4',
+    title: 'Revisions, Clouds & Sheet Rotation',
+    detail:
+      'Use Swap Rev to load a new PDF revision under existing balloons with a Red/Cyan Visual Diff overlay, tag Delta FAIR statuses (Added / Modified / Deleted), draw Revision Clouds (R), or rotate sideways sheets 90° CW/CCW in sync with annotations.',
+  },
+  {
+    step: '5',
+    title: 'Audit & Export FAIR Package',
+    detail:
+      'Click QA Check (or Export → Run FAIR Readiness Audit) to verify Forms 1–3, numbering, and NCR links before release. Export Full Inspection Package (.zip), Vector Ballooned PDF, 3-Tab AS9102 FAIR (.xlsx), Shop Sheet (.xlsx), or Printable PDF Report.',
+  },
+];
+
+const PARSER_EXAMPLES = [
+  { category: 'Bilateral & Limits', sample: '4X Ø.250 +.002/-.001   |   4.500 ±.005   |   1.250 / 1.245' },
+  { category: 'ISO 286 Hole & Shaft Fits', sample: 'Ø25 H7   |   12 g6   |   20 JS7   |   Ø50 H7/g6' },
+  { category: 'Chamfers, Basic & Unilateral', sample: '.030 X 45°   |   C0.5   |   [25.00]   |   R.030 MAX   |   Ra 32' },
+  { category: 'European Comma Decimals', sample: '12,5 ±0,1  (supported in both callouts and manual measurements)' },
+];
+
+const WEBMCP_TOOLS = [
+  'printballoon_get_state',
+  'printballoon_load_sample',
+  'printballoon_parse_callout',
+  'printballoon_add_balloon',
+  'printballoon_update_balloon',
+  'printballoon_record_measurement',
+  'printballoon_import_cmm_csv',
+  'printballoon_audit_fair',
+  'printballoon_set_fair_header',
+  'printballoon_export_json',
+];
+
+const BROWSER_API_SNIPPET = `// Available in DevTools or browser AI agents:
+window.printBalloon.getState();
+window.printBalloon.parseCallout('Ø25 H7');
+window.printBalloon.addBalloon({ x: 0.35, y: 0.42, requirement: '4X Ø.250 +.002/-.001' });
+window.printBalloon.recordMeasurement('1', '0.2512');
+window.printBalloon.runReadinessAudit();`;
+
+const CLI_SNIPPET = `# Parse any engineering callout / ISO 286 fit
+npm run cli -- parse "Ø25 H7"
+
+# Run AS9102 Rev C readiness audit on a project file
+npm run cli -- audit ./part.balloon.json
+
+# Merge CMM/gage CSV readings and export 3-tab FAIR Excel or PDF report
+npm run cli -- import-cmm ./part.balloon.json ./cmm.csv --out ./measured.balloon.json
+npm run cli -- export ./measured.balloon.json --format as9102 --out ./part_FAIR.xlsx
+npm run cli -- export ./measured.balloon.json --format pdf-report --out ./part_report.pdf`;
+
+const MCP_CONFIG_SNIPPET = `{
+  "mcpServers": {
+    "printballoon": {
+      "command": "npm",
+      "args": ["run", "--silent", "mcp"],
+      "cwd": "/path/to/PrintBalloon"
+    }
+  }
+}`;
 
 const KeyCap: React.FC<{ label: string }> = ({ label }) => (
   <kbd className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 text-[11px] font-mono font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 shadow-[0_1px_0_rgba(0,0,0,0.08)]">
@@ -69,45 +162,325 @@ const ShortcutSection: React.FC<{ title: string; rows: ShortcutRow[] }> = ({ tit
   </div>
 );
 
+const CopyableCodeBlock: React.FC<{
+  id: string;
+  label: string;
+  code: string;
+  copiedId: string | null;
+  onCopy: (id: string, text: string) => void;
+}> = ({ id, label, code, copiedId, onCopy }) => {
+  const isCopied = copiedId === id;
+  return (
+    <div className="rounded-md border border-slate-200 dark:border-slate-700/90 overflow-hidden bg-slate-50 dark:bg-slate-950/70">
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/90">
+        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">{label}</span>
+        <button
+          type="button"
+          onClick={() => onCopy(id, code)}
+          className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          {isCopied ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <span className="text-emerald-700 dark:text-emerald-300">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-3 text-[11px] leading-relaxed font-mono text-slate-800 dark:text-slate-200 overflow-x-auto select-text">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
+
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose }) => {
+  const [activeTab, setActiveTab] = useState<HelpTab>('general');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCopiedId(null);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
+
+  const handleCopy = (id: string, text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        setCopiedId(id);
+        window.setTimeout(() => {
+          setCopiedId((curr) => (curr === id ? null : curr));
+        }, 1800);
+      });
+    }
+  };
+
+  const tabClass = (tab: HelpTab) =>
+    `inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+      activeTab === tab
+        ? 'border-blue-600 text-blue-700 dark:text-blue-400'
+        : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+    }`;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Keyboard Shortcuts"
+      aria-label="PrintBalloon Help and Reference"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+        {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <Keyboard className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Keyboard Shortcuts
-            </h2>
+            <HelpCircle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Help &amp; Reference
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Workflow guide, keyboard shortcuts, and local AI agent automation
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Close keyboard shortcuts"
+            aria-label="Close help window"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-          <ShortcutSection title="Drawing & Markup Tools" rows={TOOL_SHORTCUTS} />
-          <ShortcutSection title="Editing & Selection" rows={EDITING_SHORTCUTS} />
-          <ShortcutSection title="Viewport Navigation" rows={NAVIGATION_SHORTCUTS} />
+        {/* Navigation Tabs */}
+        <div
+          className="flex items-center gap-1 px-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50"
+          role="tablist"
+          aria-label="Help sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'general'}
+            onClick={() => setActiveTab('general')}
+            className={tabClass('general')}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>General Use</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'shortcuts'}
+            onClick={() => setActiveTab('shortcuts')}
+            className={tabClass('shortcuts')}
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+            <span>Keyboard Shortcuts</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'agents'}
+            onClick={() => setActiveTab('agents')}
+            className={tabClass('agents')}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>AI Agents</span>
+          </button>
         </div>
 
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {activeTab === 'general' && (
+            <>
+              <div className="flex items-start gap-2.5 p-3 rounded-md bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/70 text-xs">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                  <span className="font-semibold">100% Local &amp; Air-Gapped:</span> Your prints,
+                  OCR crops, and AS9102 inspection data stay inside your browser—nothing is uploaded
+                  to external servers. Active work auto-saves locally to IndexedDB for instant
+                  crash recovery.
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Quick-Start Workflow
+                </h3>
+                <div className="divide-y divide-slate-200/80 dark:divide-slate-800 rounded-md border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  {WORKFLOW_STEPS.map((item) => (
+                    <div
+                      key={item.step}
+                      className="flex items-start gap-3 px-3.5 py-2.5 bg-white dark:bg-slate-900/40 text-xs"
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-mono text-[11px] font-semibold shrink-0 mt-0.5">
+                        {item.step}
+                      </span>
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-slate-800 dark:text-slate-100">
+                          {item.title}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {item.detail}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Supported Callout &amp; Tolerance Syntax
+                </h3>
+                <div className="divide-y divide-slate-200/80 dark:divide-slate-800 rounded-md border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  {PARSER_EXAMPLES.map((row) => (
+                    <div
+                      key={row.category}
+                      className="px-3.5 py-2 bg-white dark:bg-slate-900/40 text-xs space-y-0.5"
+                    >
+                      <div className="font-medium text-slate-800 dark:text-slate-100">
+                        {row.category}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        {row.sample}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'shortcuts' && (
+            <>
+              <ShortcutSection title="Drawing & Markup Tools" rows={TOOL_SHORTCUTS} />
+              <ShortcutSection title="Editing & Selection" rows={EDITING_SHORTCUTS} />
+              <ShortcutSection title="Viewport Navigation" rows={NAVIGATION_SHORTCUTS} />
+            </>
+          )}
+
+          {activeTab === 'agents' && (
+            <>
+              <div className="flex items-start gap-2.5 p-3 rounded-md bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/70 text-xs">
+                <Terminal className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <div className="text-blue-900 dark:text-blue-200 leading-relaxed">
+                  PrintBalloon exposes <span className="font-semibold">local-only</span> agent
+                  interfaces—browser agents via <code className="font-mono">window.printBalloon</code>{' '}
+                  &amp; W3C WebMCP, plus a headless CLI and stdio MCP server for desktop coding
+                  agents. Zero cloud APIs required.
+                </div>
+              </div>
+
+              {/* 1. Machine-Readable Docs */}
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  1. Machine-Readable Docs &amp; Project Schema
+                </h3>
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-3 text-xs space-y-2">
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Point any AI agent at the hosted agent guide or JSON Schema to read or generate
+                    valid <code className="font-mono">.balloon.json</code> files (all coordinates
+                    use normalized <code className="font-mono">0.0..1.0</code> visual top-left
+                    units):
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="./llms.txt"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700"
+                    >
+                      ./llms.txt
+                    </a>
+                    <a
+                      href="./balloon-project.schema.json"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700"
+                    >
+                      ./balloon-project.schema.json
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. In-Browser Automation & WebMCP */}
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  2. In-Browser Automation (window.printBalloon &amp; W3C WebMCP)
+                </h3>
+                <CopyableCodeBlock
+                  id="browser-api"
+                  label="Browser Console / Agent Script"
+                  code={BROWSER_API_SNIPPET}
+                  copiedId={copiedId}
+                  onCopy={handleCopy}
+                />
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-3 space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                    Registered WebMCP Tools (<code className="font-mono">navigator.modelContext</code>):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {WEBMCP_TOOLS.map((toolName) => (
+                      <code
+                        key={toolName}
+                        className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
+                      >
+                        {toolName}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Local CLI & MCP Server */}
+              <div className="space-y-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  3. Desktop Agents — Local CLI &amp; Stdio MCP Server
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Clone the repository locally to run PrintBalloon headlessly from a terminal or
+                  connect it to Claude Code, Cursor, Gemini CLI, or Codex over stdio JSON-RPC 2.0:
+                </p>
+                <CopyableCodeBlock
+                  id="cli-commands"
+                  label="Headless CLI Commands"
+                  code={CLI_SNIPPET}
+                  copiedId={copiedId}
+                  onCopy={handleCopy}
+                />
+                <CopyableCodeBlock
+                  id="mcp-config"
+                  label="MCP Client Config (Claude Code / Cursor / Gemini CLI / Codex)"
+                  code={MCP_CONFIG_SNIPPET}
+                  copiedId={copiedId}
+                  onCopy={handleCopy}
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
         <div className="flex items-center justify-between px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-[11px] text-slate-500 dark:text-slate-400">
-          <span>Mac users can substitute ⌘ Cmd for Ctrl.</span>
+          <span>
+            {activeTab === 'shortcuts'
+              ? 'Mac users can substitute ⌘ Cmd for Ctrl.'
+              : 'Press ? anytime to open Help & Reference.'}
+          </span>
           <button
             type="button"
             onClick={onClose}

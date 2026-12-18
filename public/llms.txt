@@ -1,0 +1,65 @@
+# PrintBalloon — AI Agent & Automation Reference (llms.txt)
+
+> PrintBalloon is a 100% client-side, air-gapped technical drawing ballooning and AS9102 Rev C FAIR inspection workbench. Zero drawings or inspection data ever leave the local browser or machine.
+
+## Machine-Readable Schemas
+
+- Project File JSON Schema (`.balloon.json`): `./balloon-project.schema.json`
+- Coordinate System: All balloon `(x, y)` points, capture `box { x, y, w, h }`, `leaderTarget`, and `revisionClouds` use normalized `0.0 .. 1.0` coordinates with `(0, 0)` at the **visual top-left** of the rendered sheet.
+
+## In-Browser Automation API (`window.printBalloon` & WebMCP)
+
+When PrintBalloon is open in a browser, AI browser agents can drive the workspace directly via `window.printBalloon` or via W3C **WebMCP** tools registered on `navigator.modelContext`:
+
+- `window.printBalloon.getCapabilities()` — Inspect API version, registered tool names, and supported standards (`AS9102 Rev C`, `ASME`, `ISO 2768-1/2`, `ISO 286-1/2`).
+- `window.printBalloon.getState()` — Read active filename, page count, current sheet, AS9102 Form 1/2/3 header & characteristics, tolerances, and live readiness summary.
+- `window.printBalloon.loadSampleDrawing()` — Load the built-in 2-sheet sample CAD engineering print.
+- `window.printBalloon.parseCallout(callout, overrides?)` — Parse a dimensional callout (`Ø25 H7`, `4X Ø.250 +.002/-.001`, `12,5 ±0,1`, `[25.00]`, `R.030 MAX`) into structured nominal, tolerances, min/max, feature type, and units.
+- `window.printBalloon.addBalloon({ x, y, page?, requirement?, designator?, tooling?, results?, comments? })` — Place and parse a new characteristic balloon.
+- `window.printBalloon.updateBalloon(idOrCharNo, patch)` — Update fields on an existing characteristic by `id` or `charNo` (e.g. `"5"` or `"5.1"`).
+- `window.printBalloon.recordMeasurement(idOrCharNo, value, sampleIdx?)` — Record a measured reading into Form 3 `results` / Shop `measuredValues[sampleIdx]`.
+- `window.printBalloon.importCmmCsv(csvText)` — Match and merge CMM/gage CSV/TSV rows by Characteristic No.
+- `window.printBalloon.runReadinessAudit()` — Run the AS9102 Rev C pre-export readiness check and return score %, blockers, and warnings.
+- `window.printBalloon.setFairHeader(patch)` / `window.printBalloon.setFairForm1(patch)` — Update AS9102 accountability metadata.
+- `window.printBalloon.importProjectJson(jsonString)` / `window.printBalloon.exportProjectJson()` — Load or export a full `.balloon.json` payload.
+- `window.printBalloon.rotateCurrentSheet(90 | -90)` — Rotate the active PDF sheet and all annotations on that sheet in sync.
+- `window.printBalloon.exportAs9102()` / `exportShopSheet()` / `exportPdfReport()` / `exportBalloonedPdf()` / `exportFullPackageZip()` — Trigger local file downloads.
+
+### Registered WebMCP Tools (`navigator.modelContext`)
+- `printballoon_get_state`
+- `printballoon_load_sample`
+- `printballoon_parse_callout`
+- `printballoon_add_balloon`
+- `printballoon_update_balloon`
+- `printballoon_record_measurement`
+- `printballoon_import_cmm_csv`
+- `printballoon_audit_fair`
+- `printballoon_set_fair_header`
+- `printballoon_export_json`
+
+## Local Desktop Agent CLI & MCP Server (Zero Cloud)
+
+Clone the repository locally to run PrintBalloon headlessly from any terminal or attach it to Claude Code, Cursor, Gemini CLI, or Codex as a local stdio MCP server:
+
+### CLI Commands
+```bash
+npm run cli -- parse "Ø25 H7"
+npm run cli -- audit ./part.balloon.json
+npm run cli -- import-cmm ./part.balloon.json ./cmm_results.csv --out ./part_measured.balloon.json
+npm run cli -- export ./part.balloon.json --format as9102 --out ./part_FAIR.xlsx
+npm run cli -- export ./part.balloon.json --format pdf-report --out ./part_report.pdf
+npm run cli -- init --part "PB-1000" --name "Bracket" --callouts "Ø25 H7;4.500 ±.005" --out ./starter.balloon.json
+```
+
+### MCP Server (stdio JSON-RPC 2.0)
+```json
+{
+  "mcpServers": {
+    "printballoon": {
+      "command": "npm",
+      "args": ["run", "--silent", "mcp"],
+      "cwd": "/path/to/PrintBalloon"
+    }
+  }
+}
+```

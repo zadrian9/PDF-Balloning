@@ -692,34 +692,42 @@ export function useProjectStore() {
     notify('Cleared local recent drawings from IndexedDB.', 'info');
   }, [notify]);
 
+  const loadProjectJsonText = useCallback(
+    (text: string, sourceLabel = 'project.balloon.json') => {
+      const project = parseProjectJson(text);
+      pushHistorySnapshot();
+      setFairHeader(project.fairHeader);
+      setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(project.fairForm1 ?? {}) });
+      setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(project.fairForm2 ?? {}) });
+      setShopTemplate({ ...DEFAULT_SHOP_TEMPLATE, ...(project.shopTemplate ?? {}) });
+      setTolerances(project.tolerances);
+      setZoneGrid(project.zoneGrid);
+      setBalloonStyle(project.balloonStyle);
+      setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
+      setBalloons(project.balloons);
+      setRevisionClouds(project.revisionClouds ?? []);
+      setAutoCandidates([]);
+      setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
+      setSelectedCloudId(null);
+      notify(
+        `Imported "${sourceLabel}" (${project.balloons.length} characteristics).`,
+        'success'
+      );
+      return project;
+    },
+    [notify, pushHistorySnapshot]
+  );
+
   const loadProjectJsonFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
-        const project = parseProjectJson(text);
-        pushHistorySnapshot();
-        setFairHeader(project.fairHeader);
-        setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(project.fairForm1 ?? {}) });
-        setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(project.fairForm2 ?? {}) });
-        setShopTemplate({ ...DEFAULT_SHOP_TEMPLATE, ...(project.shopTemplate ?? {}) });
-        setTolerances(project.tolerances);
-        setZoneGrid(project.zoneGrid);
-        setBalloonStyle(project.balloonStyle);
-        setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
-        setBalloons(project.balloons);
-        setRevisionClouds(project.revisionClouds ?? []);
-        setAutoCandidates([]);
-        setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
-        setSelectedCloudId(null);
-        notify(
-          `Imported "${file.name}" (${project.balloons.length} characteristics).`,
-          'success'
-        );
+        loadProjectJsonText(text, file.name);
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Could not parse .balloon.json file.', 'error');
       }
     },
-    [notify, pushHistorySnapshot]
+    [loadProjectJsonText, notify]
   );
 
   // Selection helpers
@@ -836,6 +844,70 @@ export function useProjectStore() {
       setSelectedIds([id]);
     },
     [currentPage, pushHistorySnapshot, shopTemplate.sampleCount, tolerances, zoneGrid]
+  );
+
+  const addProgrammaticBalloon = useCallback(
+    (input: {
+      x: number;
+      y: number;
+      page?: number;
+      requirement?: string;
+      designator?: BalloonItem['designator'];
+      tooling?: string;
+      results?: string;
+      ncrNumber?: string;
+      comments?: string;
+      deltaStatus?: BalloonItem['deltaStatus'];
+      charNo?: string;
+    }): BalloonItem => {
+      pushHistorySnapshot();
+      const x = clamp01(input.x);
+      const y = clamp01(input.y);
+      const maxPage = Math.max(1, pageCount || 1);
+      const targetPage = Math.max(1, Math.min(maxPage, Math.round(input.page ?? currentPage)));
+      const id = makeId();
+      const reqText = (input.requirement ?? '').trim();
+      const parsed = reqText ? parseDimensionCallout(reqText, tolerances) : null;
+      const charNo =
+        input.charNo?.trim() || String(nextSequentialBaseNumber(balloonsRef.current));
+      const initialResult = input.results ?? '';
+      const measuredValues = Array.from({ length: shopTemplate.sampleCount }, (_, idx) =>
+        idx === 0 ? initialResult : ''
+      );
+
+      const item: BalloonItem = {
+        id,
+        charNo,
+        page: targetPage,
+        x,
+        y,
+        source: 'manual',
+        deltaStatus: input.deltaStatus ?? '',
+        refLocation: computeDrawingZone(x, y, targetPage, zoneGrid),
+        designator: input.designator ?? '',
+        requirement: parsed ? parsed.requirement : reqText,
+        results: initialResult,
+        tooling: input.tooling ?? '',
+        ncrNumber: input.ncrNumber ?? '',
+        comments: input.comments ?? '',
+        qty: parsed ? parsed.qty : '1',
+        featureType: parsed ? parsed.featureType : 'Linear',
+        nominal: parsed ? parsed.nominal : '',
+        tolPlus: parsed ? parsed.tolPlus : '',
+        tolMinus: parsed ? parsed.tolMinus : '',
+        min: parsed ? parsed.min : '',
+        max: parsed ? parsed.max : '',
+        units: parsed ? parsed.units : tolerances.units,
+        inspectionMethod: '',
+        measuredValues,
+      };
+
+      setBalloons((prev) => [...prev, item]);
+      setSelectedCloudId(null);
+      setSelectedIds([id]);
+      return item;
+    },
+    [currentPage, pageCount, pushHistorySnapshot, shopTemplate.sampleCount, tolerances, zoneGrid]
   );
 
   const moveBalloonsByDelta = useCallback(
@@ -1302,37 +1374,60 @@ export function useProjectStore() {
   );
 
   // Feature 3: CMM / Gage CSV Results Import
+  const importCmmCsvText = useCallback(
+    (rawText: string, sourceLabel = 'CMM CSV') => {
+      if (balloonsRef.current.length === 0) {
+        notify('Create at least one balloon before importing CMM/gage measurements.', 'warning');
+        return {
+          matchedCharacteristics: 0,
+          importedMeasurements: 0,
+          skippedRows: 0,
+          suggestedSampleCount: shopTemplate.sampleCount,
+        };
+      }
+      const rows = parseCmmResultsCsv(rawText);
+      const summary = mergeCmmRowsIntoBalloons(
+        balloonsRef.current,
+        rows,
+        shopTemplate.sampleCount
+      );
+      if (summary.matchedCharacteristics === 0) {
+        notify(
+          `No rows in "${sourceLabel}" matched existing Characteristic Numbers (checked ${rows.length} rows).`,
+          'warning'
+        );
+        return {
+          matchedCharacteristics: 0,
+          importedMeasurements: 0,
+          skippedRows: summary.skippedRows,
+          suggestedSampleCount: summary.suggestedSampleCount,
+        };
+      }
+      pushHistorySnapshot();
+      setBalloons(summary.updatedBalloons);
+      if (summary.suggestedSampleCount > shopTemplate.sampleCount) {
+        setShopTemplate((prev) => ({ ...prev, sampleCount: summary.suggestedSampleCount }));
+      }
+      const skippedNote = summary.skippedRows > 0 ? ` (${summary.skippedRows} unmatched)` : '';
+      notify(
+        `Imported ${summary.importedMeasurements} reading(s) across ${summary.matchedCharacteristics} characteristic(s)${skippedNote}.`,
+        'success'
+      );
+      return {
+        matchedCharacteristics: summary.matchedCharacteristics,
+        importedMeasurements: summary.importedMeasurements,
+        skippedRows: summary.skippedRows,
+        suggestedSampleCount: summary.suggestedSampleCount,
+      };
+    },
+    [notify, pushHistorySnapshot, shopTemplate.sampleCount]
+  );
+
   const importCmmCsvFile = useCallback(
     async (file: File) => {
       try {
-        if (balloonsRef.current.length === 0) {
-          notify('Create at least one balloon before importing CMM/gage measurements.', 'warning');
-          return;
-        }
         const rawText = await file.text();
-        const rows = parseCmmResultsCsv(rawText);
-        const summary = mergeCmmRowsIntoBalloons(
-          balloonsRef.current,
-          rows,
-          shopTemplate.sampleCount
-        );
-        if (summary.matchedCharacteristics === 0) {
-          notify(
-            `No rows in "${file.name}" matched existing Characteristic Numbers (checked ${rows.length} rows).`,
-            'warning'
-          );
-          return;
-        }
-        pushHistorySnapshot();
-        setBalloons(summary.updatedBalloons);
-        if (summary.suggestedSampleCount > shopTemplate.sampleCount) {
-          setShopTemplate((prev) => ({ ...prev, sampleCount: summary.suggestedSampleCount }));
-        }
-        const skippedNote = summary.skippedRows > 0 ? ` (${summary.skippedRows} unmatched)` : '';
-        notify(
-          `Imported ${summary.importedMeasurements} reading(s) across ${summary.matchedCharacteristics} characteristic(s)${skippedNote}.`,
-          'success'
-        );
+        importCmmCsvText(rawText, file.name);
       } catch (err) {
         notify(
           err instanceof Error ? err.message : 'Failed to parse CMM / gage CSV file.',
@@ -1340,7 +1435,7 @@ export function useProjectStore() {
         );
       }
     },
-    [notify, pushHistorySnapshot, shopTemplate.sampleCount]
+    [importCmmCsvText, notify]
   );
 
   // Feature 5: Manual Leader Arrowhead & Revision Cloud Markups
@@ -1789,10 +1884,13 @@ export function useProjectStore() {
     rotateCurrentSheet,
     loadSampleDrawing,
     loadProjectJsonFile,
+    loadProjectJsonText,
     extractTitleBlockFromCurrentPdf,
     importCmmCsvFile,
+    importCmmCsvText,
     addManualBalloon,
     addCapturedBalloon,
+    addProgrammaticBalloon,
     moveBalloon,
     moveBalloonsByDelta,
     alignSelectedBalloons,
