@@ -137,6 +137,27 @@ export async function wrapImageFileAsPdf(file: File): Promise<Uint8Array> {
 }
 
 /**
+ * Rotates a single 1-indexed sheet inside a PDF by +90° (CW) or -90° (CCW) via pdf-lib,
+ * updating the page's native /Rotate dictionary so viewing, thumbnails, OCR, and vector
+ * PDF exports remain 100% consistent.
+ */
+export async function rotatePdfPageBytes(
+  originalBytes: Uint8Array,
+  pageNumber: number,
+  deltaDeg: 90 | -90
+): Promise<{ bytes: Uint8Array; nextRotation: 0 | 90 | 180 | 270 }> {
+  const pdfDoc = await PDFDocument.load(originalBytes.slice());
+  const pages = pdfDoc.getPages();
+  const idx = Math.max(0, Math.min(pages.length - 1, pageNumber - 1));
+  const page = pages[idx];
+  const currentRot = normalizeRotation(page.getRotation().angle);
+  const nextRotation = normalizeRotation(currentRot + deltaDeg);
+  page.setRotation(degrees(nextRotation));
+  const bytes = await pdfDoc.save();
+  return { bytes, nextRotation };
+}
+
+/**
  * Renders a PDF page into a <canvas> with DPR clamping so large-format D/E-size
  * drawings never exceed browser canvas dimension limits, and strictly serializes
  * per-canvas render tasks with proper cancellation.

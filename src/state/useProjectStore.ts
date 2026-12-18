@@ -40,6 +40,8 @@ import {
   computeAlignedPositions,
   computeDistributedPositions,
   computeDrawingZone,
+  rotateNormalizedPoint,
+  rotateNormalizedRect,
   suggestBalloonPositionForBox,
 } from '../utils/coordinateMath';
 import { mergeCmmRowsIntoBalloons, parseCmmResultsCsv } from '../utils/cmmImport';
@@ -55,6 +57,7 @@ import {
   extractFullPageVectorText,
   generateSampleEngineeringPdf,
   loadPdfDocument,
+  rotatePdfPageBytes,
   wrapImageFileAsPdf,
   type PdfDocumentProxy,
 } from '../utils/pdfEngine';
@@ -1616,6 +1619,68 @@ export function useProjectStore() {
     setSplitOrientation((prev) => (prev === 'horizontal' ? 'vertical' : 'horizontal'));
   }, []);
 
+  const rotateCurrentSheet = useCallback(
+    async (deltaDeg: 90 | -90) => {
+      if (!originalPdfBytes || isLoadingDoc) return;
+      const targetPage = currentPage;
+      setIsLoadingDoc(true);
+      try {
+        const { bytes: rotatedBytes, nextRotation } = await rotatePdfPageBytes(
+          originalPdfBytes,
+          targetPage,
+          deltaDeg
+        );
+        const nextDoc = await loadPdfDocument(rotatedBytes);
+        const oldDoc = pdfDoc;
+        setOriginalPdfBytes(rotatedBytes);
+        setPdfDoc(nextDoc);
+        if (oldDoc) void disposePdfDocument(oldDoc);
+
+        setAutoCandidates([]);
+        setBalloons((prev) =>
+          prev.map((b) => {
+            if (b.page !== targetPage) return b;
+            const nextPt = rotateNormalizedPoint({ x: b.x, y: b.y }, deltaDeg);
+            const nextBox = b.box ? rotateNormalizedRect(b.box, deltaDeg) : undefined;
+            const nextLeader = b.leaderTarget
+              ? rotateNormalizedPoint(b.leaderTarget, deltaDeg)
+              : undefined;
+            const zoneAnchor = nextBox
+              ? { x: nextBox.x + nextBox.w / 2, y: nextBox.y + nextBox.h / 2 }
+              : nextLeader ?? nextPt;
+            return {
+              ...b,
+              x: nextPt.x,
+              y: nextPt.y,
+              box: nextBox,
+              leaderTarget: nextLeader,
+              refLocation: computeDrawingZone(zoneAnchor.x, zoneAnchor.y, b.page, zoneGrid),
+            };
+          })
+        );
+        setRevisionClouds((prev) =>
+          prev.map((c) =>
+            c.page === targetPage
+              ? { ...c, rect: rotateNormalizedRect(c.rect, deltaDeg) }
+              : c
+          )
+        );
+        notify(
+          `Rotated Sheet ${targetPage} ${deltaDeg > 0 ? '90° CW' : '90° CCW'} (now ${nextRotation}°).`,
+          'info'
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Failed to rotate sheet.',
+          'error'
+        );
+      } finally {
+        setIsLoadingDoc(false);
+      }
+    },
+    [currentPage, isLoadingDoc, notify, originalPdfBytes, pdfDoc, zoneGrid]
+  );
+
   return {
     // Document
     originalPdfBytes,
@@ -1721,6 +1786,7 @@ export function useProjectStore() {
     // Actions
     openDrawingFile,
     swapPdfRevision,
+    rotateCurrentSheet,
     loadSampleDrawing,
     loadProjectJsonFile,
     extractTitleBlockFromCurrentPdf,

@@ -18,6 +18,7 @@ import {
   generateShopSheetWorkbook,
 } from './exportExcel';
 import { exportBalloonedPdfBytes, exportPerSheetPdfFiles } from './exportPdf';
+import { generatePrintableFairPdfReport } from './exportPdfReport';
 
 export interface FullPackageExportInput {
   originalPdfBytes: Uint8Array | null;
@@ -126,6 +127,17 @@ export async function generateFullInspectionPackageZip(
     shopTemplate
   );
   zip.file(`${stem}_Shop_Inspection.xlsx`, shopXlsx);
+
+  const reportPdf = await generatePrintableFairPdfReport({
+    fairHeader,
+    fairForm1,
+    fairForm2,
+    balloons,
+    tolerances,
+    shopTemplate,
+    fileName,
+  });
+  zip.file(`${stem}_Inspection_Report.pdf`, reportPdf);
 
   const csv = generateInspectionCsv(fairHeader, balloons);
   zip.file(`${stem}_inspection.csv`, csv);

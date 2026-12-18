@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ClipboardCheck,
   ClipboardList,
   FileUp,
+  Gauge,
   GitBranchPlus,
   GripVertical,
   Hash,
@@ -58,6 +60,7 @@ interface InspectionTableProps {
   onConvertAllUnits: (target: 'in' | 'mm') => void;
   shopSampleCount: number;
   onOpenFairForms: (tab: 'form1' | 'form2' | 'template') => void;
+  onOpenReadinessCheck: () => void;
 }
 
 export function evaluateSampleStatus(
@@ -166,9 +169,11 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   onConvertAllUnits,
   shopSampleCount,
   onOpenFairForms,
+  onOpenReadinessCheck,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QualityQuickFilter>('all');
+  const [rapidGageMode, setRapidGageMode] = useState(false);
   const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
   const [armedDragRowId, setArmedDragRowId] = useState<string | null>(null);
@@ -186,6 +191,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
 
   const activeInputRef = useRef<ActiveInputMeta | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const measureInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const primarySelectedId = selectedIds[0] ?? null;
 
@@ -289,6 +295,72 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
     setFcfOpen(false);
   };
 
+  const focusMeasurementCell = (balloonId: string, sampleIdx: number, centerCanvas: boolean) => {
+    if (centerCanvas) {
+      onSelectBalloon(balloonId, false);
+    }
+    requestAnimationFrame(() => {
+      const targetInput = measureInputRefs.current.get(`${balloonId}:${sampleIdx}`);
+      if (targetInput) {
+        targetInput.focus();
+        targetInput.select();
+      }
+    });
+  };
+
+  const handleToggleRapidGageMode = () => {
+    const next = !rapidGageMode;
+    setRapidGageMode(next);
+    if (next && filteredBalloons.length > 0) {
+      const startBalloon =
+        filteredBalloons.find((b) => b.id === primarySelectedId) ??
+        filteredBalloons.find((b) => !hasAnyMeasurement(b)) ??
+        filteredBalloons[0];
+      if (startBalloon) {
+        focusMeasurementCell(startBalloon.id, 0, true);
+      }
+    }
+  };
+
+  const handleMeasurementKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIdx: number,
+    sampleIdx: number
+  ) => {
+    if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    const totalRows = filteredBalloons.length;
+    if (totalRows === 0) return;
+
+    const delta = e.shiftKey ? -1 : 1;
+    let nextRow = rowIdx + delta;
+    let nextSample = sampleIdx;
+
+    if (tableMode === 'shop' && shopSampleCount > 1) {
+      if (nextRow >= totalRows) {
+        if (sampleIdx + 1 < shopSampleCount) {
+          nextRow = 0;
+          nextSample = sampleIdx + 1;
+        } else {
+          nextRow = totalRows - 1;
+        }
+      } else if (nextRow < 0) {
+        if (sampleIdx - 1 >= 0) {
+          nextRow = totalRows - 1;
+          nextSample = sampleIdx - 1;
+        } else {
+          nextRow = 0;
+        }
+      }
+    } else {
+      nextRow = Math.max(0, Math.min(totalRows - 1, nextRow));
+    }
+
+    const nextBalloon = filteredBalloons[nextRow];
+    if (!nextBalloon) return;
+    focusMeasurementCell(nextBalloon.id, nextSample, rapidGageMode);
+  };
+
   const cellInputCls =
     'w-full h-7 px-1.5 text-xs bg-transparent text-slate-900 dark:text-slate-100 rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 focus:outline-none transition-colors';
 
@@ -383,7 +455,32 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            disabled={balloons.length === 0}
+            onClick={handleToggleRapidGageMode}
+            className={`inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+              rapidGageMode
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700'
+            }`}
+            title="USB Digital Gage / Rapid Inspection Mode: press Enter (or USB caliper Send) in a measurement cell to auto-advance and pan/center the next balloon"
+          >
+            <Gauge className="w-3.5 h-3.5" />
+            <span>{rapidGageMode ? 'Gage: ON' : 'Gage Mode'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenReadinessCheck}
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+            title="Run Pre-Export AS9102 FAIR Readiness Audit"
+          >
+            <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>QA Check</span>
+          </button>
+
           {tableMode === 'as9102' ? (
             <button
               type="button"
@@ -466,6 +563,33 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           </button>
         </div>
       </div>
+
+      {/* USB Digital Gage Rapid Inspection Banner */}
+      {rapidGageMode && (
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-1 bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <Gauge className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">
+              <strong>USB Digital Gage Mode active:</strong> send or type a reading and press{' '}
+              <kbd className="px-1 py-0.5 rounded bg-white/80 dark:bg-emerald-900/70 border border-emerald-300 dark:border-emerald-700 font-mono text-[10px]">
+                Enter
+              </kbd>{' '}
+              (
+              <kbd className="px-1 py-0.5 rounded bg-white/80 dark:bg-emerald-900/70 border border-emerald-300 dark:border-emerald-700 font-mono text-[10px]">
+                Shift+Enter
+              </kbd>{' '}
+              for previous) to auto-advance &amp; center the next balloon on the drawing.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRapidGageMode(false)}
+            className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/80 hover:bg-emerald-200 dark:hover:bg-emerald-800 shrink-0 cursor-pointer"
+          >
+            Exit
+          </button>
+        </div>
+      )}
 
       {/* Feature 4: Inspection Completion & Quality Summary Bar */}
       {balloons.length > 0 && (
@@ -809,7 +933,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
-              {filteredBalloons.map((b) => {
+              {filteredBalloons.map((b, rowIdx) => {
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 const rowEval = evaluateSampleStatus(b, 1);
@@ -945,10 +1069,19 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                     </td>
                     <td
                       className={`p-1 border-r border-slate-200/60 dark:border-slate-800/70 ${
-                        isResultOot ? 'bg-red-50/90 dark:bg-red-950/45' : ''
+                        isResultOot
+                          ? 'bg-red-50/90 dark:bg-red-950/45'
+                          : rapidGageMode
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                            : ''
                       }`}
                     >
                       <input
+                        ref={(el) => {
+                          const key = `${b.id}:0`;
+                          if (el) measureInputRefs.current.set(key, el);
+                          else measureInputRefs.current.delete(key);
+                        }}
                         type="text"
                         value={b.results}
                         onFocus={(e) => {
@@ -958,11 +1091,16 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                             el: e.currentTarget,
                           };
                         }}
+                        onKeyDown={(e) => handleMeasurementKeyDown(e, rowIdx, 0)}
                         onChange={(e) => onUpdateField(b.id, 'results', e.target.value)}
                         placeholder="Measured / OK"
                         aria-label="Results"
                         className={`${monoCellInputCls} ${
-                          isResultOot ? 'text-red-700 dark:text-red-300 font-semibold' : ''
+                          isResultOot
+                            ? 'text-red-700 dark:text-red-300 font-semibold'
+                            : rapidGageMode
+                              ? 'focus:border-emerald-600'
+                              : ''
                         }`}
                       />
                     </td>
@@ -1141,7 +1279,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
-              {filteredBalloons.map((b) => {
+              {filteredBalloons.map((b, rowIdx) => {
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 const canConvertUnit = b.units === 'in' || b.units === 'mm';
@@ -1393,12 +1531,22 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         <td
                           key={`m-cell-${b.id}-${sIdx}`}
                           className={`p-1 border-r border-slate-200/60 dark:border-slate-800/70 ${
-                            isOot ? 'bg-red-50/90 dark:bg-red-950/45' : ''
+                            isOot
+                              ? 'bg-red-50/90 dark:bg-red-950/45'
+                              : rapidGageMode
+                                ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                : ''
                           }`}
                         >
                           <input
+                            ref={(el) => {
+                              const key = `${b.id}:${sIdx}`;
+                              if (el) measureInputRefs.current.set(key, el);
+                              else measureInputRefs.current.delete(key);
+                            }}
                             type="text"
                             value={val}
+                            onKeyDown={(e) => handleMeasurementKeyDown(e, rowIdx, sIdx)}
                             onChange={(e) =>
                               onUpdateMeasuredValue(b.id, sIdx, e.target.value)
                             }
@@ -1407,7 +1555,9 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                             className={`${monoCellInputCls} text-right ${
                               isOot
                                 ? 'text-red-700 dark:text-red-300 font-semibold'
-                                : ''
+                                : rapidGageMode
+                                  ? 'focus:border-emerald-600'
+                                  : ''
                             }`}
                           />
                         </td>

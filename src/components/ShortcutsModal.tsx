@@ -26,6 +26,8 @@ const EDITING_SHORTCUTS: ShortcutRow[] = [
   { keys: ['Arrows'], description: 'Fine nudge selected balloon(s)' },
   { keys: ['Shift', 'Arrows'], description: 'Coarse nudge selected balloon(s) (5× step)' },
   { keys: ['Shift', 'Click'], description: 'Add or remove balloons from multi-selection' },
+  { keys: ['Enter'], description: 'Next measurement cell (USB Gage Mode auto-centers balloon)' },
+  { keys: ['Shift', 'Enter'], description: 'Previous measurement cell (USB Gage Mode)' },
 ];
 
 const NAVIGATION_SHORTCUTS: ShortcutRow[] = [

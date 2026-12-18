@@ -11,6 +11,7 @@ import {
   lookupIso2768BrokenEdge,
   lookupIso2768Linear,
 } from './iso2768';
+import { formatIso286Deviation, lookupIso286Fit } from './iso286';
 
 export interface ParsedDimension {
   requirement: string;
@@ -623,6 +624,38 @@ export function parseDimensionCallout(
   }
 
   const numPat = '(?:\\d+\\.\\d+|\\.\\d+|\\d+)';
+
+  // ISO 286 Hole / Shaft Limits & Fits (e.g., Ø25 H7, 12g6, Ø50 JS7, Ø25 H7/g6)
+  const isoFitRegex = new RegExp(
+    `^(${numPat})\\s*(JS|js|[CDEFGHKMNPRScdefghkmnprs])(\\d{1,2})(?:\\s*\\/\\s*(?:JS|js|[A-Za-z])\\d{1,2})?(?:\\s|$|[^0-9A-Za-z.])`
+  );
+  const isoFitMatch = working.match(isoFitRegex);
+  if (isoFitMatch) {
+    const nomStr = isoFitMatch[1];
+    const nomVal = Number(nomStr);
+    const fitCode = `${isoFitMatch[2]}${isoFitMatch[3]}`;
+    const fit = lookupIso286Fit(nomVal, fitCode);
+    if (fit) {
+      const tolPlus = formatIso286Deviation(fit.upperDevMm);
+      const tolMinus = formatIso286Deviation(fit.lowerDevMm);
+      const dec = Math.max(
+        3,
+        countDecimalPlaces(nomStr),
+        countDecimalPlaces(tolPlus),
+        countDecimalPlaces(tolMinus)
+      );
+      return {
+        ...base,
+        featureType,
+        nominal: nomStr,
+        tolPlus,
+        tolMinus,
+        min: formatDimensionNumber(fit.minMm, dec),
+        max: formatDimensionNumber(fit.maxMm, dec),
+        units: 'mm',
+      };
+    }
+  }
 
   const asymRegex = new RegExp(
     `^(${numPat})\\s*([+-]\\s*${numPat})\\s*(?:\\/\\s*)?([+-]\\s*${numPat})(?:\\s|$|[^0-9.])`

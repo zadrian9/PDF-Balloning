@@ -57,6 +57,41 @@ export function normalizeRotation(angle: number): 0 | 90 | 180 | 270 {
   return 0;
 }
 
+/**
+ * Rotates a normalized 0..1 visual top-left point clockwise by 90°, 180°, or 270° (-90°).
+ * Keeps placed balloons and leader targets locked to the exact drawing features when
+ * a scanned sheet is rotated 90° CW or CCW.
+ */
+export function rotateNormalizedPoint(
+  pt: NormalizedPoint,
+  deltaDeg: 90 | -90 | 180 | 270
+): NormalizedPoint {
+  const rot = normalizeRotation(deltaDeg);
+  switch (rot) {
+    case 90:
+      return { x: clamp01(1 - pt.y), y: clamp01(pt.x) };
+    case 180:
+      return { x: clamp01(1 - pt.x), y: clamp01(1 - pt.y) };
+    case 270:
+      return { x: clamp01(pt.y), y: clamp01(1 - pt.x) };
+    case 0:
+    default:
+      return { x: clamp01(pt.x), y: clamp01(pt.y) };
+  }
+}
+
+/**
+ * Rotates a normalized 0..1 visual rectangle clockwise by 90°, 180°, or 270° (-90°).
+ */
+export function rotateNormalizedRect(
+  rect: NormalizedRect,
+  deltaDeg: 90 | -90 | 180 | 270
+): NormalizedRect {
+  const p1 = rotateNormalizedPoint({ x: rect.x, y: rect.y }, deltaDeg);
+  const p2 = rotateNormalizedPoint({ x: rect.x + rect.w, y: rect.y + rect.h }, deltaDeg);
+  return normalizeRect(p1.x, p1.y, p2.x, p2.y);
+}
+
 export function normalizedToPdfPoint(
   nx: number,
   ny: number,

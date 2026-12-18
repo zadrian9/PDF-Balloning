@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DrawingCanvas, type DrawingCanvasHandle } from './components/DrawingCanvas';
 import { FairFormsModal } from './components/FairFormsModal';
+import { FairReadinessModal } from './components/FairReadinessModal';
 import { InspectionTable } from './components/InspectionTable';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
@@ -20,6 +21,7 @@ import {
   generatePerSheetPdfZip,
 } from './utils/exportBatch';
 import { exportBalloonedPdfBytes, exportSingleSheetPdfBytes } from './utils/exportPdf';
+import { generatePrintableFairPdfReport } from './utils/exportPdfReport';
 
 function safeExportStem(partNumber: string, fileName: string): string {
   const raw = (partNumber || fileName || 'print_inspection').replace(/\.[^.]+$/, '');
@@ -37,6 +39,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fairModalOpen, setFairModalOpen] = useState(false);
   const [fairModalTab, setFairModalTab] = useState<'form1' | 'form2' | 'template'>('form1');
+  const [readinessOpen, setReadinessOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [showThumbnails, setShowThumbnails] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -52,8 +55,8 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
 
-      // Undo / Redo works when not typing inside a text field and not blocked by Settings/Shortcuts modals
-      if (mod && !isEditableElement(e.target) && !settingsOpen && !shortcutsOpen) {
+      // Undo / Redo works when not typing inside a text field and not blocked by modals
+      if (mod && !isEditableElement(e.target) && !settingsOpen && !shortcutsOpen && !readinessOpen) {
         const key = e.key.toLowerCase();
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault();
@@ -70,6 +73,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (shortcutsOpen) {
           setShortcutsOpen(false);
+        } else if (readinessOpen) {
+          setReadinessOpen(false);
         } else if (settingsOpen) {
           setSettingsOpen(false);
         } else if (fairModalOpen) {
@@ -92,7 +97,7 @@ export default function App() {
         return;
       }
 
-      if (settingsOpen || fairModalOpen || shortcutsOpen) return;
+      if (settingsOpen || fairModalOpen || shortcutsOpen || readinessOpen) return;
 
       const lower = e.key.toLowerCase();
       if (!mod && !e.altKey && lower === 'v') {
@@ -146,7 +151,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fairModalOpen, settingsOpen, shortcutsOpen, store]);
+  }, [fairModalOpen, readinessOpen, settingsOpen, shortcutsOpen, store]);
 
   const handleSplitterPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -338,6 +343,32 @@ export default function App() {
     }
   };
 
+  const handleExportPdfReport = async () => {
+    store.setIsExporting(true);
+    try {
+      const pdfBytes = await generatePrintableFairPdfReport({
+        fairHeader: store.fairHeader,
+        fairForm1: store.fairForm1,
+        fairForm2: store.fairForm2,
+        balloons: store.balloons,
+        tolerances: store.tolerances,
+        shopTemplate: store.shopTemplate,
+        fileName: store.fileName,
+      });
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
+      triggerFileDownload(blob, `${stem}_FAIR_Inspection_Report.pdf`);
+      store.notify('Exported printable vector FAIR & Shop Inspection Report (.pdf).', 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to generate printable PDF report.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const csv = generateInspectionCsv(store.fairHeader, store.balloons);
     const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
@@ -374,6 +405,7 @@ export default function App() {
         pageCount={store.pageCount}
         currentPage={store.currentPage}
         onChangePage={store.setCurrentPage}
+        onRotateSheet={(deg) => void store.rotateCurrentSheet(deg)}
         zoom={store.zoom}
         onChangeZoom={store.setZoom}
         onFitWidth={() => canvasHandleRef.current?.fitWidth()}
@@ -400,6 +432,7 @@ export default function App() {
         onAutoDetectPage={() => void canvasHandleRef.current?.runAutoDetectPage()}
         onToggleDiffOverlay={() => store.setDiffOverlayEnabled((v) => !v)}
         onOpenFairForms={openFairForms}
+        onOpenReadinessCheck={() => setReadinessOpen(true)}
         onOpenFile={store.openDrawingFile}
         onSwapRevision={store.swapPdfRevision}
         onLoadProjectJson={store.loadProjectJsonFile}
@@ -410,6 +443,7 @@ export default function App() {
         onExportFullPackageZip={handleExportFullPackageZip}
         onExportAs9102={handleExportAs9102}
         onExportShopSheet={handleExportShopSheet}
+        onExportPdfReport={handleExportPdfReport}
         onExportCsv={handleExportCsv}
         onOpenSettings={() => setSettingsOpen(true)}
         showThumbnails={showThumbnails}
@@ -545,6 +579,7 @@ export default function App() {
             onConvertAllUnits={store.convertAllBalloonsUnits}
             shopSampleCount={store.shopTemplate.sampleCount}
             onOpenFairForms={openFairForms}
+            onOpenReadinessCheck={() => setReadinessOpen(true)}
           />
         </div>
       </main>
@@ -585,6 +620,25 @@ export default function App() {
         onExportFullFair={handleExportAs9102}
         onExportShopSheet={handleExportShopSheet}
         onNotify={store.notify}
+      />
+
+      <FairReadinessModal
+        isOpen={readinessOpen}
+        onClose={() => setReadinessOpen(false)}
+        fairHeader={store.fairHeader}
+        fairForm1={store.fairForm1}
+        fairForm2={store.fairForm2}
+        balloons={store.balloons}
+        shopSampleCount={store.shopTemplate.sampleCount}
+        numbering={store.numbering}
+        onJumpToBalloon={(id) => {
+          store.selectBalloonAndFocusPage(id, false);
+          canvasHandleRef.current?.focusBalloon(id);
+        }}
+        onOpenFairForms={(tab) => openFairForms(tab)}
+        onExportAs9102={handleExportAs9102}
+        onExportPdfReport={handleExportPdfReport}
+        onExportFullPackageZip={handleExportFullPackageZip}
       />
 
       <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
