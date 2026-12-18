@@ -52,8 +52,8 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
 
-      // Undo / Redo works even when not typing inside a text field
-      if (mod && !isEditableElement(e.target)) {
+      // Undo / Redo works when not typing inside a text field and not blocked by Settings/Shortcuts modals
+      if (mod && !isEditableElement(e.target) && !settingsOpen && !shortcutsOpen) {
         const key = e.key.toLowerCase();
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault();
@@ -86,7 +86,7 @@ export default function App() {
 
       if (isEditableElement(e.target)) return;
 
-      if (!mod && e.key === '?') {
+      if (!mod && !e.altKey && e.key === '?') {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
         return;
@@ -95,23 +95,23 @@ export default function App() {
       if (settingsOpen || fairModalOpen || shortcutsOpen) return;
 
       const lower = e.key.toLowerCase();
-      if (!mod && lower === 'v') {
+      if (!mod && !e.altKey && lower === 'v') {
         store.setTool('select');
         return;
       }
-      if (!mod && lower === 'b') {
+      if (!mod && !e.altKey && lower === 'b') {
         store.setTool('balloon');
         return;
       }
-      if (!mod && lower === 'c') {
+      if (!mod && !e.altKey && lower === 'c') {
         store.setTool('box');
         return;
       }
-      if (!mod && lower === 'a') {
+      if (!mod && !e.altKey && lower === 'a') {
         store.setTool('auto-area');
         return;
       }
-      if (!mod && lower === 'r') {
+      if (!mod && !e.altKey && lower === 'r') {
         store.setTool('cloud');
         return;
       }
@@ -168,10 +168,14 @@ export default function App() {
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('blur', onUp);
       };
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('blur', onUp);
     },
     [store]
   );

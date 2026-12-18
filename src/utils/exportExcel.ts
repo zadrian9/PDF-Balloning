@@ -61,8 +61,9 @@ function colIndexToLetter(colIndex1Based: number): string {
 function parseNumericOrRaw(raw: string): number | string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  const n = Number(trimmed);
-  return Number.isFinite(n) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(trimmed) ? n : trimmed;
+  const normalized = /^[+-]?\d+,\d+$/.test(trimmed) ? trimmed.replace(',', '.') : trimmed;
+  const n = Number(normalized);
+  return Number.isFinite(n) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(normalized) ? n : trimmed;
 }
 
 function populateForm3Worksheet(
@@ -178,7 +179,7 @@ function populateForm3Worksheet(
       b.refLocation,
       b.designator,
       b.requirement,
-      b.results,
+      b.results || b.measuredValues[0] || '',
       b.tooling,
       b.ncrNumber,
       commentsWithDelta,
@@ -865,9 +866,9 @@ export async function generateShopSheetWorkbook(
           formula = `IF(OR(COUNT(${sampleRange})=0,NOT(ISNUMBER(${maxRef}))),"",IF(MAX(${sampleRange})<=${maxRef},"PASS","FAIL"))`;
         }
 
-        // Precompute cached result for clean display before Excel recalculates
-        const hasMin = b.min.trim() !== '' && Number.isFinite(Number(b.min));
-        const hasMax = b.max.trim() !== '' && Number.isFinite(Number(b.max));
+        // Precompute cached result matching the visible limit columns in the live formula
+        const hasMin = Boolean(minRef) && b.min.trim() !== '' && Number.isFinite(Number(b.min));
+        const hasMax = Boolean(maxRef) && b.max.trim() !== '' && Number.isFinite(Number(b.max));
         const minNum = hasMin ? Number(b.min) : -Infinity;
         const maxNum = hasMax ? Number(b.max) : Infinity;
         let result = '';
@@ -882,8 +883,9 @@ export async function generateShopSheetWorkbook(
                   : (b.results ?? '')
                 : (b.measuredValues[s] ?? '');
             const trimmed = raw.trim();
-            if (trimmed !== '' && Number.isFinite(Number(trimmed))) {
-              measuredNums.push(Number(trimmed));
+            const normalized = /^[+-]?\d+,\d+$/.test(trimmed) ? trimmed.replace(',', '.') : trimmed;
+            if (normalized !== '' && Number.isFinite(Number(normalized))) {
+              measuredNums.push(Number(normalized));
             }
           }
           if (measuredNums.length > 0) {
@@ -1059,10 +1061,12 @@ export function parseShopTemplateJson(rawText: string): ShopTemplateConfig {
 
 function escapeCsvCell(value: string): string {
   let s = value ?? '';
-  // Guard against spreadsheet formula injection while preserving signed numeric tolerances (+0.005, -.002)
+  // Guard against spreadsheet formula injection (including leading-space triggers)
+  // while preserving signed numeric tolerances (+0.005, -.002)
   const trimmed = s.trim();
+  const lead = s.trimStart();
   const isSignedNumber = /^[+-](?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed);
-  if (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !isSignedNumber)) {
+  if (/^[=@\t\r]/.test(s) || /^[=@]/.test(lead) || (/^[+-]/.test(lead) && !isSignedNumber)) {
     s = `'${s}`;
   }
   if (/[",\r\n]/.test(s)) {

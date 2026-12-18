@@ -300,10 +300,10 @@ export async function detectSauvolaScanCandidates(
     h: 0.74,
   };
 
-  const sx = Math.floor(targetRegion.x * canvas.width);
-  const sy = Math.floor(targetRegion.y * canvas.height);
-  const sw = Math.max(16, Math.floor(targetRegion.w * canvas.width));
-  const sh = Math.max(16, Math.floor(targetRegion.h * canvas.height));
+  const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(targetRegion.x * canvas.width)));
+  const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(targetRegion.y * canvas.height)));
+  const sw = Math.max(1, Math.min(canvas.width - sx, Math.floor(targetRegion.w * canvas.width)));
+  const sh = Math.max(1, Math.min(canvas.height - sy, Math.floor(targetRegion.h * canvas.height)));
 
   const scale = Math.min(1, 800 / Math.max(sw, sh));
   const gw = Math.max(24, Math.floor(sw * scale));
@@ -331,11 +331,15 @@ export async function detectSauvolaScanCandidates(
   for (let i = 0; i < regions.length; i++) {
     const r = regions[i];
     const pad = 4;
+    const nx0 = clamp01(targetRegion.x + ((r.x0 - pad) / gw) * targetRegion.w);
+    const ny0 = clamp01(targetRegion.y + ((r.y0 - pad) / gh) * targetRegion.h);
+    const nx1 = clamp01(targetRegion.x + ((r.x1 + pad) / gw) * targetRegion.w);
+    const ny1 = clamp01(targetRegion.y + ((r.y1 + pad) / gh) * targetRegion.h);
     const normBox: NormalizedRect = {
-      x: clamp01(targetRegion.x + ((r.x0 - pad) / gw) * targetRegion.w),
-      y: clamp01(targetRegion.y + ((r.y0 - pad) / gh) * targetRegion.h),
-      w: clamp01(((r.x1 - r.x0 + pad * 2) / gw) * targetRegion.w),
-      h: clamp01(((r.y1 - r.y0 + pad * 2) / gh) * targetRegion.h),
+      x: nx0,
+      y: ny0,
+      w: Math.max(0, nx1 - nx0),
+      h: Math.max(0, ny1 - ny0),
     };
 
     const ocr = await recognizeCanvasRegion(canvas, normBox, ocrRotation);

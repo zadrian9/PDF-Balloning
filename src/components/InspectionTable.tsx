@@ -82,8 +82,9 @@ export function evaluateSampleStatus(
           : (b.results ?? '')
         : (b.measuredValues[s] ?? '');
     const trimmed = raw.trim();
-    if ((hasMin || hasMax) && trimmed !== '' && Number.isFinite(Number(trimmed))) {
-      const val = Number(trimmed);
+    const numericStr = /^[+-]?\d+,\d+$/.test(trimmed) ? trimmed.replace(',', '.') : trimmed;
+    if ((hasMin || hasMax) && numericStr !== '' && Number.isFinite(Number(numericStr))) {
+      const val = Number(numericStr);
       measuredCount++;
       const bad = val < minNum || val > maxNum;
       outOfTol.push(bad);
@@ -170,6 +171,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   const [quickFilter, setQuickFilter] = useState<QualityQuickFilter>('all');
   const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
+  const [armedDragRowId, setArmedDragRowId] = useState<string | null>(null);
   const cmmFileInputRef = useRef<HTMLInputElement>(null);
 
   // GD&T Feature Control Frame Builder state
@@ -241,7 +243,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
     });
   }, [balloons, quickFilter, searchQuery, shopSampleCount]);
 
-  const insertTextIntoActiveOrSelected = (snippet: string) => {
+  const insertTextIntoActiveOrSelected = (snippet: string): string | null => {
     const active = activeInputRef.current;
     if (active && document.contains(active.el)) {
       const target = balloons.find((b) => b.id === active.balloonId);
@@ -256,16 +258,17 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           const caret = start + snippet.length;
           active.el.setSelectionRange(caret, caret);
         });
-        return;
+        return active.balloonId;
       }
     }
 
     const fallbackId = primarySelectedId ?? balloons[balloons.length - 1]?.id;
-    if (!fallbackId) return;
+    if (!fallbackId) return null;
     const target = balloons.find((b) => b.id === fallbackId);
-    if (!target) return;
+    if (!target) return null;
     const spacer = target.requirement && !target.requirement.endsWith(' ') && snippet.startsWith('[') ? ' ' : '';
     onUpdateField(fallbackId, 'requirement', `${target.requirement}${spacer}${snippet}`);
+    return fallbackId;
   };
 
   const fcfPreview = formatFeatureControlFrame({
@@ -279,8 +282,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   });
 
   const handleInsertFcf = () => {
-    insertTextIntoActiveOrSelected(fcfPreview);
-    const targetId = activeInputRef.current?.balloonId ?? primarySelectedId;
+    const targetId = insertTextIntoActiveOrSelected(fcfPreview);
     if (targetId) {
       onUpdateField(targetId, 'featureType', 'GD&T');
     }
@@ -815,8 +817,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 return (
                   <tr
                     key={b.id}
-                    draggable
+                    draggable={armedDragRowId === b.id || draggedRowId === b.id}
                     onDragStart={(e) => {
+                      if (armedDragRowId !== b.id) {
+                        e.preventDefault();
+                        return;
+                      }
                       setDraggedRowId(b.id);
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', b.id);
@@ -838,10 +844,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       }
                       setDraggedRowId(null);
                       setDragOverRowId(null);
+                      setArmedDragRowId(null);
                     }}
                     onDragEnd={() => {
                       setDraggedRowId(null);
                       setDragOverRowId(null);
+                      setArmedDragRowId(null);
                     }}
                     ref={(el) => {
                       if (el) rowRefs.current.set(b.id, el);
@@ -854,7 +862,14 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     } ${isDropTarget ? 'border-t-2 border-t-blue-600' : ''}`}
                   >
-                    <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                    <td
+                      onPointerEnter={() => setArmedDragRowId(b.id)}
+                      onPointerLeave={() => {
+                        if (draggedRowId !== b.id) setArmedDragRowId((cur) => (cur === b.id ? null : cur));
+                      }}
+                      className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      title="Drag handle to reorder characteristic"
+                    >
                       <GripVertical className="w-3.5 h-3.5 mx-auto" />
                     </td>
                     <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70">
@@ -1134,8 +1149,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 return (
                   <tr
                     key={b.id}
-                    draggable
+                    draggable={armedDragRowId === b.id || draggedRowId === b.id}
                     onDragStart={(e) => {
+                      if (armedDragRowId !== b.id) {
+                        e.preventDefault();
+                        return;
+                      }
                       setDraggedRowId(b.id);
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', b.id);
@@ -1157,10 +1176,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       }
                       setDraggedRowId(null);
                       setDragOverRowId(null);
+                      setArmedDragRowId(null);
                     }}
                     onDragEnd={() => {
                       setDraggedRowId(null);
                       setDragOverRowId(null);
+                      setArmedDragRowId(null);
                     }}
                     ref={(el) => {
                       if (el) rowRefs.current.set(b.id, el);
@@ -1173,7 +1194,14 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     } ${isDropTarget ? 'border-t-2 border-t-blue-600' : ''}`}
                   >
-                    <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                    <td
+                      onPointerEnter={() => setArmedDragRowId(b.id)}
+                      onPointerLeave={() => {
+                        if (draggedRowId !== b.id) setArmedDragRowId((cur) => (cur === b.id ? null : cur));
+                      }}
+                      className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      title="Drag handle to reorder characteristic"
+                    >
                       <GripVertical className="w-3.5 h-3.5 mx-auto" />
                     </td>
                     <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70">

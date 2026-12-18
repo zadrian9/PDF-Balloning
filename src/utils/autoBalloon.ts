@@ -246,7 +246,7 @@ export async function detectVectorCalloutCandidates(
 
     if (isVertical) {
       const span = Math.max(fontHeight, item.width || fontHeight);
-      x0 = tx[4] - fontHeight * 0.85;
+      x0 = tx[2] < 0 ? tx[4] - fontHeight * 0.85 : tx[4];
       y0 = tx[1] < 0 ? tx[5] - span : tx[5];
       w = fontHeight;
       h = span;
@@ -376,11 +376,15 @@ export async function detectVectorCalloutCandidates(
     const parsed = parseDimensionCallout(rawText, tolerances);
     if (!looksLikeInspectionCallout(rawText, parsed.featureType)) return;
 
+    const bx0 = clamp01((cluster.x0 - padPt) / Math.max(1, viewport.width));
+    const by0 = clamp01((cluster.y0 - padPt) / Math.max(1, viewport.height));
+    const bx1 = clamp01((cluster.x1 + padPt) / Math.max(1, viewport.width));
+    const by1 = clamp01((cluster.y1 + padPt) / Math.max(1, viewport.height));
     const box: NormalizedRect = {
-      x: clamp01((cluster.x0 - padPt) / Math.max(1, viewport.width)),
-      y: clamp01((cluster.y0 - padPt) / Math.max(1, viewport.height)),
-      w: clamp01((cluster.x1 - cluster.x0 + padPt * 2) / Math.max(1, viewport.width)),
-      h: clamp01((cluster.y1 - cluster.y0 + padPt * 2) / Math.max(1, viewport.height)),
+      x: bx0,
+      y: by0,
+      w: Math.max(0, bx1 - bx0),
+      h: Math.max(0, by1 - by0),
     };
 
     if (box.w < 0.004 || box.h < 0.004) return;
@@ -425,10 +429,10 @@ async function detectScanRegionCandidates(
   };
 
   // Downsample analysis grid to ~600px max side for fast (<30ms) connected-component clustering
-  const sx = Math.floor(targetRegion.x * canvas.width);
-  const sy = Math.floor(targetRegion.y * canvas.height);
-  const sw = Math.max(12, Math.floor(targetRegion.w * canvas.width));
-  const sh = Math.max(12, Math.floor(targetRegion.h * canvas.height));
+  const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(targetRegion.x * canvas.width)));
+  const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(targetRegion.y * canvas.height)));
+  const sw = Math.max(1, Math.min(canvas.width - sx, Math.floor(targetRegion.w * canvas.width)));
+  const sh = Math.max(1, Math.min(canvas.height - sy, Math.floor(targetRegion.h * canvas.height)));
 
   const scale = Math.min(1, 640 / Math.max(sw, sh));
   const gw = Math.max(16, Math.floor(sw * scale));
@@ -528,11 +532,15 @@ async function detectScanRegionCandidates(
   for (let i = 0; i < topBoxes.length; i++) {
     const b = topBoxes[i];
     const pad = 4;
+    const nx0 = clamp01(targetRegion.x + ((b.x0 - pad) / gw) * targetRegion.w);
+    const ny0 = clamp01(targetRegion.y + ((b.y0 - pad) / gh) * targetRegion.h);
+    const nx1 = clamp01(targetRegion.x + ((b.x1 + pad) / gw) * targetRegion.w);
+    const ny1 = clamp01(targetRegion.y + ((b.y1 + pad) / gh) * targetRegion.h);
     const normBox: NormalizedRect = {
-      x: clamp01(targetRegion.x + ((b.x0 - pad) / gw) * targetRegion.w),
-      y: clamp01(targetRegion.y + ((b.y0 - pad) / gh) * targetRegion.h),
-      w: clamp01(((b.x1 - b.x0 + pad * 2) / gw) * targetRegion.w),
-      h: clamp01(((b.y1 - b.y0 + pad * 2) / gh) * targetRegion.h),
+      x: nx0,
+      y: ny0,
+      w: Math.max(0, nx1 - nx0),
+      h: Math.max(0, ny1 - ny0),
     };
 
     const ocr = await recognizeCanvasRegion(canvas, normBox, ocrRotation);

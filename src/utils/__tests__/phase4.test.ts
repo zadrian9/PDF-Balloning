@@ -436,5 +436,22 @@ describe('Post-Phase 4 Audit Hardening Regressions', () => {
     expect(presets[0].style.strokeColor).toBe(DEFAULT_BALLOON_STYLE.strokeColor);
     expect(presets[0].style.fillColor).toBe('#FFFFFF');
   });
+
+  it('evaluates European comma-decimal measurements in evaluateSampleStatus and neutralizes leading-space CSV formulas', () => {
+    const item = makeBalloon({
+      min: '12.40',
+      max: '12.60',
+      results: '',
+      measuredValues: ['12,52', '12,65'],
+      comments: ' =HYPERLINK("https://example.com")',
+    });
+    const evalRes = evaluateSampleStatus(item, 2);
+    expect(evalRes.status).toBe('FAIL');
+    expect(evalRes.outOfTol).toEqual([false, true]);
+
+    const csv = generateInspectionCsv(DEFAULT_FAIR_HEADER, [item]);
+    expect(csv).toContain(`"' =HYPERLINK(""https://example.com"")"`);
+  });
 });
+
 
