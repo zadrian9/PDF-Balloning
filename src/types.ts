@@ -1,0 +1,203 @@
+export interface NormalizedPoint {
+  x: number;
+  y: number;
+}
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type BalloonSource = 'manual' | 'pdf-text' | 'ocr' | 'auto';
+
+export type CharDesignator = '' | 'Critical' | 'Major' | 'Key' | 'Safety' | 'Minor';
+
+export type FeatureType =
+  | 'Linear'
+  | 'Diameter'
+  | 'Radius'
+  | 'Angle'
+  | 'Thread'
+  | 'GD&T'
+  | 'Surface'
+  | 'Note';
+
+export type DrawingUnit = 'in' | 'mm' | 'deg' | '';
+
+export type PrintUnitMode = 'auto' | 'in' | 'mm';
+
+export type ToolMode = 'select' | 'balloon' | 'box';
+
+export type OcrRotation = 0 | 90 | 270;
+
+export type TableMode = 'as9102' | 'shop';
+
+export type SplitOrientation = 'horizontal' | 'vertical';
+
+export type ThemeMode = 'light' | 'dark';
+
+export interface BalloonItem {
+  id: string;
+  charNo: string;
+  groupId?: string;
+  page: number; // 1-indexed
+  x: number; // 0..1 visual top-left
+  y: number; // 0..1 visual top-left
+  box?: NormalizedRect;
+  source: BalloonSource;
+
+  // AS9102 Rev C Form 3 Fields (Field 5 is charNo)
+  refLocation: string; // Field 6
+  designator: CharDesignator; // Field 7
+  requirement: string; // Field 8
+  results: string; // Field 9
+  tooling: string; // Field 10
+  ncrNumber: string; // Field 11
+  comments: string; // Field 12
+
+  // Structured Dimensional Fields (Shop Sheet & Tolerance Math)
+  qty: string;
+  featureType: FeatureType;
+  nominal: string;
+  tolPlus: string;
+  tolMinus: string;
+  min: string;
+  max: string;
+  units: DrawingUnit;
+  inspectionMethod: string;
+  measuredValues: string[];
+}
+
+export interface FairHeader {
+  partNumber: string; // Field 1
+  partName: string; // Field 2
+  serialNumber: string; // Field 3
+  fairIdentifier: string; // Field 4
+}
+
+export interface DecimalToleranceTable {
+  x1: number; // .X
+  x2: number; // .XX
+  x3: number; // .XXX
+  x4: number; // .XXXX
+}
+
+export interface ToleranceDefaults {
+  mode: 'asme-decimal' | 'iso-2768';
+  unitPreference: PrintUnitMode; // 'auto' follows print units
+  units: 'in' | 'mm';
+  detectedUnits: 'in' | 'mm' | null;
+  detectionNote: string;
+  decimal: DecimalToleranceTable;
+  angleDeg: number;
+  isoLinearClass: 'f' | 'm' | 'c' | 'v';
+  isoGeoClass: 'H' | 'K' | 'L';
+}
+
+export interface ZoneGridConfig {
+  cols: string[];
+  rows: string[];
+  margins: {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+  };
+}
+
+export interface BalloonStyle {
+  shape: 'circle' | 'hexagon' | 'square' | 'flag';
+  radiusPx: number; // Base display radius at zoom 1.0 (maps cleanly to PDF pts)
+  strokeColor: string;
+  fillColor: string;
+  textColor: string;
+  fillOpacity: number;
+  showCaptureBoxes: boolean;
+  leaderStyle: 'line' | 'arrow' | 'none';
+}
+
+export interface ProjectFileV1 {
+  version: 1;
+  savedAt: string;
+  fileName: string;
+  fairHeader: FairHeader;
+  tolerances: ToleranceDefaults;
+  zoneGrid: ZoneGridConfig;
+  balloonStyle: BalloonStyle;
+  balloons: BalloonItem[];
+}
+
+export const INCH_DECIMAL_DEFAULTS: DecimalToleranceTable = {
+  x1: 0.03,
+  x2: 0.01,
+  x3: 0.005,
+  x4: 0.0005,
+};
+
+export const MM_DECIMAL_DEFAULTS: DecimalToleranceTable = {
+  x1: 0.2,
+  x2: 0.1,
+  x3: 0.05,
+  x4: 0.01,
+};
+
+export const DEFAULT_TOLERANCES: ToleranceDefaults = {
+  mode: 'asme-decimal',
+  unitPreference: 'auto',
+  units: 'in',
+  detectedUnits: null,
+  detectionNote: 'Auto-detects from loaded print',
+  decimal: { ...INCH_DECIMAL_DEFAULTS },
+  angleDeg: 0.5,
+  isoLinearClass: 'm',
+  isoGeoClass: 'K',
+};
+
+export const DEFAULT_ZONE_GRID: ZoneGridConfig = {
+  cols: ['8', '7', '6', '5', '4', '3', '2', '1'],
+  rows: ['D', 'C', 'B', 'A'],
+  margins: { top: 0.025, right: 0.025, bottom: 0.025, left: 0.025 },
+};
+
+export const DEFAULT_BALLOON_STYLE: BalloonStyle = {
+  shape: 'circle',
+  radiusPx: 13,
+  strokeColor: '#DC2626',
+  fillColor: '#FFFFFF',
+  textColor: '#DC2626',
+  fillOpacity: 1,
+  showCaptureBoxes: true,
+  leaderStyle: 'line',
+};
+
+export const DEFAULT_FAIR_HEADER: FairHeader = {
+  partNumber: '',
+  partName: '',
+  serialNumber: '',
+  fairIdentifier: '',
+};
+
+export const GDT_SYMBOLS: ReadonlyArray<{ symbol: string; label: string }> = [
+  { symbol: 'Ø', label: 'Diameter' },
+  { symbol: '±', label: 'Plus/Minus' },
+  { symbol: '°', label: 'Degree' },
+  { symbol: 'R', label: 'Radius' },
+  { symbol: '⌖', label: 'Position' },
+  { symbol: '⊥', label: 'Perpendicularity' },
+  { symbol: '∥', label: 'Parallelism' },
+  { symbol: '⌭', label: 'Cylindricity' },
+  { symbol: '⏥', label: 'Flatness' },
+  { symbol: '○', label: 'Circularity' },
+  { symbol: '⌓', label: 'Profile of Surface' },
+  { symbol: '⌴', label: 'Counterbore' },
+  { symbol: '⌵', label: 'Countersink' },
+  { symbol: '↧', label: 'Depth' },
+  { symbol: 'Ⓜ', label: 'MMC' },
+  { symbol: 'Ⓛ', label: 'LMC' },
+  { symbol: '⌸', label: 'Concentricity' },
+  { symbol: '⌹', label: 'Symmetry' },
+  { symbol: '↗', label: 'Circular Runout' },
+  { symbol: '⌰', label: 'Total Runout' },
+];

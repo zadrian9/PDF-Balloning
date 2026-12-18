@@ -1,0 +1,6 @@
+{
+  "name": "PrintBalloon",
+  "description": "100% client-side technical print ballooning, dimensional capture, and AS9102 Rev C FAIR inspection workbench.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

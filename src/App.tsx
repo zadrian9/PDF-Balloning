@@ -1,0 +1,274 @@
+import React, { useCallback, useRef, useState } from 'react';
+import { DrawingCanvas } from './components/DrawingCanvas';
+import { InspectionTable } from './components/InspectionTable';
+import { SettingsModal } from './components/SettingsModal';
+import { Toolbar } from './components/Toolbar';
+import { downloadProjectJson } from './state/persistence';
+import { useProjectStore } from './state/useProjectStore';
+import {
+  generateAs9102Form3Workbook,
+  generateInspectionCsv,
+  generateShopSheetWorkbook,
+  triggerFileDownload,
+} from './utils/exportExcel';
+import { exportBalloonedPdfBytes } from './utils/exportPdf';
+
+function safeExportStem(partNumber: string, fileName: string): string {
+  const raw = (partNumber || fileName || 'print_inspection').replace(/\.[^.]+$/, '');
+  return raw.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'print_inspection';
+}
+
+export default function App() {
+  const store = useProjectStore();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+
+  const handleSplitterPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const container = workspaceRef.current;
+      if (!container) return;
+
+      const onMove = (ev: PointerEvent) => {
+        const rect = container.getBoundingClientRect();
+        if (store.splitOrientation === 'horizontal') {
+          const ratio = (ev.clientY - rect.top) / Math.max(1, rect.height);
+          store.setSplitRatio(Math.max(0.25, Math.min(0.8, ratio)));
+        } else {
+          const ratio = (ev.clientX - rect.left) / Math.max(1, rect.width);
+          store.setSplitRatio(Math.max(0.25, Math.min(0.8, ratio)));
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [store]
+  );
+
+  const handleExportPdf = async () => {
+    if (!store.originalPdfBytes) return;
+    store.setIsExporting(true);
+    try {
+      const stamped = await exportBalloonedPdfBytes(
+        store.originalPdfBytes,
+        store.balloons,
+        store.balloonStyle
+      );
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const blob = new Blob([new Uint8Array(stamped)], { type: 'application/pdf' });
+      triggerFileDownload(blob, `${stem}_ballooned.pdf`);
+      store.notify('Exported vector ballooned PDF.', 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to export ballooned PDF.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
+  const handleExportAs9102 = async () => {
+    store.setIsExporting(true);
+    try {
+      const bytes = await generateAs9102Form3Workbook(store.fairHeader, store.balloons);
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const blob = new Blob([new Uint8Array(bytes)], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      triggerFileDownload(blob, `${stem}_AS9102_Form3.xlsx`);
+      store.notify('Exported AS9102 Rev C Form 3 workbook.', 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to export AS9102 Excel file.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
+  const handleExportShopSheet = async () => {
+    store.setIsExporting(true);
+    try {
+      const bytes = await generateShopSheetWorkbook(
+        store.fairHeader,
+        store.balloons,
+        store.tolerances,
+        store.fileName
+      );
+      const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+      const blob = new Blob([new Uint8Array(bytes)], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      triggerFileDownload(blob, `${stem}_Shop_Inspection.xlsx`);
+      store.notify('Exported Shop Floor Inspection workbook.', 'success');
+    } catch (err) {
+      store.notify(
+        err instanceof Error ? err.message : 'Failed to export Shop Sheet Excel file.',
+        'error'
+      );
+    } finally {
+      store.setIsExporting(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const csv = generateInspectionCsv(store.fairHeader, store.balloons);
+    const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    triggerFileDownload(blob, `${stem}_inspection.csv`);
+    store.notify('Exported inspection CSV.', 'success');
+  };
+
+  const handleSaveProjectJson = () => {
+    downloadProjectJson({
+      fileName: store.fileName,
+      fairHeader: store.fairHeader,
+      tolerances: store.tolerances,
+      zoneGrid: store.zoneGrid,
+      balloonStyle: store.balloonStyle,
+      balloons: store.balloons,
+    });
+    store.notify('Saved .balloon.json project file.', 'success');
+  };
+
+  const isTopBottom = store.splitOrientation === 'horizontal';
+  const primaryPct = `${Math.round(store.splitRatio * 100)}%`;
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+      <Toolbar
+        hasDocument={Boolean(store.pdfDoc)}
+        fileName={store.fileName}
+        pageCount={store.pageCount}
+        currentPage={store.currentPage}
+        onChangePage={store.setCurrentPage}
+        zoom={store.zoom}
+        onChangeZoom={store.setZoom}
+        tool={store.tool}
+        onChangeTool={store.setTool}
+        ocrRotation={store.ocrRotation}
+        onChangeOcrRotation={store.setOcrRotation}
+        splitOrientation={store.splitOrientation}
+        onToggleSplitOrientation={store.toggleSplitOrientation}
+        theme={store.theme}
+        onToggleTheme={store.toggleTheme}
+        tolerances={store.tolerances}
+        balloonCount={store.balloons.length}
+        isExporting={store.isExporting}
+        onOpenFile={store.openDrawingFile}
+        onSwapRevision={store.swapPdfRevision}
+        onLoadProjectJson={store.loadProjectJsonFile}
+        onSaveProjectJson={handleSaveProjectJson}
+        onExportPdf={handleExportPdf}
+        onExportAs9102={handleExportAs9102}
+        onExportShopSheet={handleExportShopSheet}
+        onExportCsv={handleExportCsv}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* Resizable Split-Pane Workspace (Top/Bottom default, toggleable to Side-by-Side) */}
+      <main
+        ref={workspaceRef}
+        className={`flex-1 min-h-0 flex ${isTopBottom ? 'flex-col' : 'flex-row'}`}
+      >
+        <div
+          className="flex min-h-0 min-w-0 shrink-0"
+          style={isTopBottom ? { height: primaryPct } : { width: primaryPct }}
+        >
+          <DrawingCanvas
+            pdfDoc={store.pdfDoc}
+            currentPage={store.currentPage}
+            zoom={store.zoom}
+            tool={store.tool}
+            ocrRotation={store.ocrRotation}
+            balloons={store.balloons}
+            balloonStyle={store.balloonStyle}
+            zoneGrid={store.zoneGrid}
+            selectedId={store.selectedId}
+            isLoadingDoc={store.isLoadingDoc}
+            isOcrRunning={store.isOcrRunning}
+            onSetOcrRunning={store.setIsOcrRunning}
+            onSelectBalloon={store.setSelectedId}
+            onAddManualBalloon={store.addManualBalloon}
+            onAddCapturedBalloon={store.addCapturedBalloon}
+            onMoveBalloon={store.moveBalloon}
+            onOpenFile={store.openDrawingFile}
+            onLoadSample={store.loadSampleDrawing}
+            onNotify={store.notify}
+          />
+        </div>
+
+        {/* Hairline Resizable Split Divider */}
+        <div
+          role="separator"
+          aria-orientation={isTopBottom ? 'horizontal' : 'vertical'}
+          aria-label="Resize drawing and table split"
+          onPointerDown={handleSplitterPointerDown}
+          className={`shrink-0 bg-slate-200 dark:bg-slate-800 hover:bg-blue-500/70 dark:hover:bg-blue-500/70 transition-colors flex items-center justify-center ${
+            isTopBottom ? 'h-1.5 cursor-row-resize' : 'w-1.5 cursor-col-resize'
+          }`}
+        >
+          <div
+            className={`rounded-full bg-slate-400/70 dark:bg-slate-600 ${
+              isTopBottom ? 'w-10 h-0.5' : 'h-10 w-0.5'
+            }`}
+          />
+        </div>
+
+        <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <InspectionTable
+            tableMode={store.tableMode}
+            onChangeTableMode={store.setTableMode}
+            fairHeader={store.fairHeader}
+            onChangeFairHeader={store.setFairHeader}
+            balloons={store.balloons}
+            selectedId={store.selectedId}
+            onSelectBalloon={store.selectBalloonAndFocusPage}
+            onUpdateField={store.updateBalloonField}
+            onDeleteBalloon={store.deleteBalloon}
+            onRenumber={store.renumberBalloons}
+          />
+        </div>
+      </main>
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        tolerances={store.tolerances}
+        onChangeTolerances={store.setTolerances}
+        onSetUnitPreference={store.setUnitPreference}
+        balloonStyle={store.balloonStyle}
+        onChangeBalloonStyle={store.setBalloonStyle}
+        zoneGrid={store.zoneGrid}
+        onChangeZoneGrid={store.setZoneGrid}
+      />
+
+      {/* Non-intrusive Toast Notification */}
+      {store.toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-4 right-4 z-50 max-w-md px-3.5 py-2.5 rounded-md border text-xs font-medium shadow-lg transition-opacity ${
+            store.toast.tone === 'error'
+              ? 'bg-red-50 dark:bg-red-950 text-red-900 dark:text-red-100 border-red-200 dark:border-red-800'
+              : store.toast.tone === 'warning'
+                ? 'bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-100 border-amber-200 dark:border-amber-800'
+                : store.toast.tone === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          {store.toast.message}
+        </div>
+      )}
+    </div>
+  );
+}

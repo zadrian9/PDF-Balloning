@@ -1,0 +1,178 @@
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import type { BalloonItem, BalloonStyle } from '../types';
+import {
+  computeLeaderSegment,
+  normalizeRotation,
+  normalizedRectToPdfRect,
+  normalizedToPdfPoint,
+} from './coordinateMath';
+
+function parseHexToRgb(hex: string) {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  const r = ((num >> 16) & 255) / 255;
+  const g = ((num >> 8) & 255) / 255;
+  const b = (num & 255) / 255;
+  return rgb(
+    Number.isFinite(r) ? r : 0.86,
+    Number.isFinite(g) ? g : 0.15,
+    Number.isFinite(b) ? b : 0.15
+  );
+}
+
+/**
+ * Computes the exact pdf-lib drawText origin & rotation angle so the balloon
+ * label renders visually upright and centered inside the balloon circle on
+ * 0°, 90°, 180°, and 270° rotated PDF pages.
+ */
+export function computeRotatedTextPlacement(
+  centerX: number,
+  centerY: number,
+  textWidth: number,
+  capHeight: number,
+  rotationAngle: number
+): { x: number; y: number; rotateDeg: 0 | 90 | 180 | 270 } {
+  const rot = normalizeRotation(rotationAngle);
+  switch (rot) {
+    case 90:
+      return {
+        x: centerX + capHeight / 2,
+        y: centerY - textWidth / 2,
+        rotateDeg: 90,
+      };
+    case 180:
+      return {
+        x: centerX + textWidth / 2,
+        y: centerY + capHeight / 2,
+        rotateDeg: 180,
+      };
+    case 270:
+      return {
+        x: centerX - capHeight / 2,
+        y: centerY + textWidth / 2,
+        rotateDeg: 270,
+      };
+    case 0:
+    default:
+      return {
+        x: centerX - textWidth / 2,
+        y: centerY - capHeight / 2,
+        rotateDeg: 0,
+      };
+  }
+}
+
+/**
+ * Stamps true vector balloons, centered numbers, perimeter-anchored leader
+ * lines, and optional capture boxes directly onto untouched PDF bytes without
+ * rasterizing the engineering drawing.
+ */
+export async function exportBalloonedPdfBytes(
+  originalPdfBytes: Uint8Array,
+  balloons: BalloonItem[],
+  style: BalloonStyle
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(originalPdfBytes.slice());
+  const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const pages = pdfDoc.getPages();
+
+  const strokeColor = parseHexToRgb(style.strokeColor);
+  const fillColor = parseHexToRgb(style.fillColor);
+  const textColor = parseHexToRgb(style.textColor);
+  const radiusPt = Math.max(7, Math.min(28, style.radiusPx));
+
+  for (const item of balloons) {
+    const pageIdx = item.page - 1;
+    if (pageIdx < 0 || pageIdx >= pages.length) continue;
+
+    const page = pages[pageIdx];
+    const { width: pageW, height: pageH } = page.getSize();
+    const rot = normalizeRotation(page.getRotation().angle);
+
+    const center = normalizedToPdfPoint(item.x, item.y, pageW, pageH, rot);
+
+    // 1. Optional capture box + perimeter-anchored leader line
+    if (item.box) {
+      const pdfBox = normalizedRectToPdfRect(item.box, pageW, pageH, rot);
+
+      if (style.showCaptureBoxes) {
+        page.drawRectangle({
+          x: pdfBox.x,
+          y: pdfBox.y,
+          width: pdfBox.width,
+          height: pdfBox.height,
+          borderColor: strokeColor,
+          borderWidth: 0.75,
+          borderOpacity: 0.65,
+          color: strokeColor,
+          opacity: 0.04,
+        });
+      }
+
+      if (style.leaderStyle !== 'none') {
+        const segment = computeLeaderSegment(center, radiusPt, {
+          minX: pdfBox.x,
+          minY: pdfBox.y,
+          maxX: pdfBox.x + pdfBox.width,
+          maxY: pdfBox.y + pdfBox.height,
+        });
+        if (segment) {
+          page.drawLine({
+            start: { x: segment.x1, y: segment.y1 },
+            end: { x: segment.x2, y: segment.y2 },
+            thickness: 1.15,
+            color: strokeColor,
+            opacity: 0.9,
+          });
+        }
+      }
+    }
+
+    // 2. Vector balloon ring (default: crisp red ring, white fill, red numeral)
+    page.drawCircle({
+      x: center.x,
+      y: center.y,
+      size: radiusPt,
+      color: fillColor,
+      opacity: style.fillOpacity,
+      borderColor: strokeColor,
+      borderWidth: 1.6,
+    });
+
+    // 3. Visually upright, centered characteristic number
+    const label = item.charNo || '?';
+    const fontSize =
+      label.length <= 2
+        ? radiusPt * 0.95
+        : label.length === 3
+          ? radiusPt * 0.76
+          : radiusPt * 0.62;
+    const textWidth = font.widthOfTextAtSize(label, fontSize);
+    const capHeight = fontSize * 0.72;
+    const placement = computeRotatedTextPlacement(
+      center.x,
+      center.y,
+      textWidth,
+      capHeight,
+      rot
+    );
+
+    page.drawText(label, {
+      x: placement.x,
+      y: placement.y,
+      size: fontSize,
+      font,
+      color: textColor,
+      rotate: degrees(placement.rotateDeg),
+    });
+  }
+
+  return pdfDoc.save();
+}
