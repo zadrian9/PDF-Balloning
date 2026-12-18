@@ -1,10 +1,16 @@
 import {
   INCH_DECIMAL_DEFAULTS,
   MM_DECIMAL_DEFAULTS,
+  type BalloonItem,
   type DrawingUnit,
   type FeatureType,
   type ToleranceDefaults,
 } from '../types';
+import {
+  lookupIso2768Angular,
+  lookupIso2768BrokenEdge,
+  lookupIso2768Linear,
+} from './iso2768';
 
 export interface ParsedDimension {
   requirement: string;
@@ -23,6 +29,18 @@ export interface UnitDetectionResult {
   confidence: 'explicit' | 'heuristic' | 'default';
   reason: string;
 }
+
+export interface FeatureControlFrameInput {
+  symbol: string;
+  diameterZone: boolean;
+  tolerance: string;
+  materialModifier: '' | 'Ⓜ' | 'Ⓛ';
+  datumA: string;
+  datumB: string;
+  datumC: string;
+}
+
+export const MM_PER_INCH = 25.4;
 
 /**
  * Formats a numeric value cleanly to a fixed number of decimal places without
@@ -61,7 +79,6 @@ export function detectPrintUnitsFromText(fullText: string): UnitDetectionResult 
     };
   }
 
-  // 1. Explicit title-block unit statements (highest priority)
   const explicitMm =
     /\b(DIMENSIONS?\s+(ARE\s+)?IN\s+MILLIMET(ER|RE)S?|ALL\s+DIMENSIONS?\s+(ARE\s+)?IN\s+MM|UNITS?\s*[:=-]\s*(MM|MILLIMET(ER|RE)S?)|MILLIMET(ER|RE)S?\s+UNLESS|ISO\s*2768|DIN\s*ISO\s*2768|METRIC\s+DRAWING)\b/i;
   const explicitIn =
@@ -85,20 +102,17 @@ export function detectPrintUnitsFromText(fullText: string): UnitDetectionResult 
     };
   }
 
-  // 2. Heuristic scoring from callouts, threads, and decimal conventions
   let mmScore = 0;
   let inScore = 0;
 
   if (/\bmm\b/i.test(text)) mmScore += 2;
   if (/\binch(es)?\b/i.test(text)) inScore += 2;
 
-  // Metric ISO threads (M3, M6x1, M8-6H) vs Unified inch threads (1/4-20 UNC, 10-32 UNF)
   const metricThreads = text.match(/\bM\d{1,2}(\.\d)?\s*[xX×-]\s*\d(\.\d+)?\b|\bM\d{1,2}\s*-?\s*6[Hg]\b/g);
   const inchThreads = text.match(/\b(\d+\/\d+|#?\d{1,2})-\d{2}\s*(UNC|UNF|UNEF|NPT)\b/gi);
   if (metricThreads) mmScore += metricThreads.length * 2;
   if (inchThreads) inScore += inchThreads.length * 2;
 
-  // ASME inch omits leading zero (.250, .005); ISO metric keeps leading zero (0.50, 0.05)
   const inchNoLeadingZero = text.match(/(?:^|[\s±ØR(])\.[0-9]{2,4}\b/g);
   const metricLeadingZero = text.match(/(?:^|[\s±ØR(])0\.[0-9]{1,3}\b/g);
   if (inchNoLeadingZero) inScore += Math.min(6, inchNoLeadingZero.length);
@@ -126,16 +140,10 @@ export function detectPrintUnitsFromText(fullText: string): UnitDetectionResult 
   };
 }
 
-/**
- * Returns a fresh decimal tolerance table matching the given unit system.
- */
 export function getDefaultDecimalTableForUnits(units: 'in' | 'mm') {
   return units === 'mm' ? { ...MM_DECIMAL_DEFAULTS } : { ...INCH_DECIMAL_DEFAULTS };
 }
 
-/**
- * Normalizes raw PDF text or OCR strings into clean engineering notation.
- */
 export function normalizeCalloutText(raw: string): string {
   return raw
     .replace(/\r\n/g, '\n')
@@ -148,23 +156,47 @@ export function normalizeCalloutText(raw: string): string {
     .trim();
 }
 
-function lookupDecimalTolerance(
+function lookupGeneralTolerance(
+  nominalVal: number,
   decimals: number,
+  featureType: FeatureType,
+  calloutUnit: DrawingUnit,
   defaults: ToleranceDefaults
-): { tol: number; tolDecimals: number } {
+): { tol: number; tolDecimals: number } | null {
+  if (defaults.mode === 'iso-2768') {
+    const isInch = calloutUnit === 'in';
+    const nominalMm = isInch ? nominalVal * MM_PER_INCH : nominalVal;
+    const tolMm =
+      featureType === 'Radius'
+        ? lookupIso2768BrokenEdge(nominalMm, defaults.isoLinearClass)
+        : lookupIso2768Linear(nominalMm, defaults.isoLinearClass);
+
+    if (tolMm !== null) {
+      if (isInch) {
+        const tolIn = tolMm / MM_PER_INCH;
+        return { tol: tolIn, tolDecimals: Math.max(3, decimals) };
+      }
+      const tolDec = Math.max(decimals, countDecimalPlaces(String(tolMm)));
+      return { tol: tolMm, tolDecimals: tolDec };
+    }
+    return null;
+  }
+
   const table = defaults.decimal;
-  if (decimals >= 4) return { tol: table.x4, tolDecimals: Math.max(4, countDecimalPlaces(String(table.x4))) };
-  if (decimals === 3) return { tol: table.x3, tolDecimals: Math.max(3, countDecimalPlaces(String(table.x3))) };
-  if (decimals === 2) return { tol: table.x2, tolDecimals: Math.max(2, countDecimalPlaces(String(table.x2))) };
+  if (decimals >= 4) {
+    return { tol: table.x4, tolDecimals: Math.max(4, countDecimalPlaces(String(table.x4))) };
+  }
+  if (decimals === 3) {
+    return { tol: table.x3, tolDecimals: Math.max(3, countDecimalPlaces(String(table.x3))) };
+  }
+  if (decimals === 2) {
+    return { tol: table.x2, tolDecimals: Math.max(2, countDecimalPlaces(String(table.x2))) };
+  }
   return { tol: table.x1, tolDecimals: Math.max(1, countDecimalPlaces(String(table.x1))) };
 }
 
 /**
  * Recalculates Min and Max whenever Nominal, +Tol, or -Tol is edited in the table.
- *
- * Sign conventions handled intuitively:
- * - tolPlus: "+0.002" or "0.002" => +0.002; "-0.001" => -0.001 (unilateral below nominal)
- * - tolMinus: "-0.001" or "0.001" => -0.001; "+0.001" => +0.001 (unilateral above nominal)
  */
 export function recalculateMinMax(
   nominalStr: string,
@@ -196,7 +228,6 @@ export function recalculateMinMax(
     } else if (minusClean.startsWith('-')) {
       minusSigned = -Math.abs(Number(minusClean));
     } else {
-      // Unsigned positive entry in "-Tol" column represents downward deviation
       minusSigned = -Math.abs(Number(minusClean));
     }
   }
@@ -212,6 +243,98 @@ export function recalculateMinMax(
     min: formatDimensionNumber(Math.min(boundA, boundB), decimals),
     max: formatDimensionNumber(Math.max(boundA, boundB), decimals),
   };
+}
+
+/**
+ * Converts a single signed/unsigned dimensional string between inches and millimeters
+ * accurately by 25.4 while preserving explicit sign prefix (+ / -).
+ */
+export function convertDimensionalString(
+  raw: string,
+  fromUnit: 'in' | 'mm',
+  toUnit: 'in' | 'mm'
+): string {
+  if (fromUnit === toUnit) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const signPrefix = trimmed.startsWith('+')
+    ? '+'
+    : trimmed.startsWith('-')
+      ? '-'
+      : '';
+  const numericPart = trimmed.replace(/^[+-]/, '');
+  const val = Number(numericPart);
+  if (Number.isNaN(val)) return raw;
+
+  const factor = fromUnit === 'in' ? MM_PER_INCH : 1 / MM_PER_INCH;
+  const converted = val * factor;
+  const srcDecimals = countDecimalPlaces(numericPart);
+  // Metric needs ~1 fewer decimal than inch (e.g. 0.005 in -> 0.13 mm); inch needs +1 (e.g. 0.1 mm -> 0.0039 in)
+  const targetDecimals =
+    toUnit === 'mm'
+      ? Math.max(2, Math.min(4, srcDecimals > 0 ? srcDecimals - 1 : 2))
+      : Math.max(3, Math.min(5, srcDecimals + 1));
+
+  return `${signPrefix}${formatDimensionNumber(converted, targetDecimals)}`;
+}
+
+/**
+ * Converts a BalloonItem's numeric fields (nominal, tolPlus, tolMinus, min, max, units)
+ * between 'in' and 'mm'. Non-linear units ('deg', '') are left unchanged.
+ */
+export function convertBalloonItemUnits(
+  item: BalloonItem,
+  targetUnit: 'in' | 'mm'
+): BalloonItem {
+  if (item.units !== 'in' && item.units !== 'mm') {
+    return item;
+  }
+  if (item.units === targetUnit) {
+    return item;
+  }
+
+  const fromUnit = item.units;
+  const nominal = convertDimensionalString(item.nominal, fromUnit, targetUnit);
+  const tolPlus = convertDimensionalString(item.tolPlus, fromUnit, targetUnit);
+  const tolMinus = convertDimensionalString(item.tolMinus, fromUnit, targetUnit);
+
+  let min = convertDimensionalString(item.min, fromUnit, targetUnit);
+  let max = convertDimensionalString(item.max, fromUnit, targetUnit);
+
+  if (nominal && (tolPlus || tolMinus)) {
+    const recalculated = recalculateMinMax(nominal, tolPlus, tolMinus);
+    min = recalculated.min;
+    max = recalculated.max;
+  }
+
+  return {
+    ...item,
+    nominal,
+    tolPlus,
+    tolMinus,
+    min,
+    max,
+    units: targetUnit,
+  };
+}
+
+/**
+ * Formats a GD&T Feature Control Frame into crisp standardized bracket notation:
+ * e.g., [⌖ | Ø0.005 Ⓜ | A | B | C]
+ */
+export function formatFeatureControlFrame(fcf: FeatureControlFrameInput): string {
+  const parts: string[] = [fcf.symbol || '⌖'];
+  const tolTrim = fcf.tolerance.trim();
+  const zoneToken = `${fcf.diameterZone ? 'Ø' : ''}${tolTrim}${fcf.materialModifier ? ` ${fcf.materialModifier}` : ''}`.trim();
+  if (zoneToken) parts.push(zoneToken);
+
+  const datums = [fcf.datumA, fcf.datumB, fcf.datumC]
+    .map((d) => d.trim().toUpperCase())
+    .filter(Boolean);
+  parts.push(...datums);
+
+  return `[${parts.join(' | ')}]`;
 }
 
 /**
@@ -241,7 +364,6 @@ export function parseDimensionCallout(
     return base;
   }
 
-  // Detect explicit unit suffix override inside the callout itself
   let detectedCalloutUnit: DrawingUnit = defaults.units;
   if (/\bmm\b/i.test(singleLine)) {
     detectedCalloutUnit = 'mm';
@@ -249,7 +371,6 @@ export function parseDimensionCallout(
     detectedCalloutUnit = 'in';
   }
 
-  // 1. Extract quantity prefix: "4X", "2 x", "6 PLACES", "(3X)"
   let working = singleLine;
   const qtyPrefixMatch = working.match(/^\(?(\d+)\s*[xX×](?:\s+|$)/);
   if (qtyPrefixMatch) {
@@ -262,13 +383,11 @@ export function parseDimensionCallout(
     }
   }
 
-  // 2. Check non-linear special feature classifications first
   const gdtRegex = /[⌖⊥∥⌭⏥○⌓↗⌰⌸⌹]/;
   if (gdtRegex.test(singleLine)) {
     base.featureType = 'GD&T';
     base.units = detectedCalloutUnit;
-    // Extract primary tolerance value inside feature control frame if present
-    const gdtTolMatch = singleLine.match(/[⌖⊥∥⌭⏥○⌓↗⌰⌸⌹]\s*[ØR]?\s*(\d*\.?\d+)/);
+    const gdtTolMatch = singleLine.match(/[⌖⊥∥⌭⏥○⌓↗⌰⌸⌹]\s*\|?\s*[ØR]?\s*(\d*\.?\d+)/);
     if (gdtTolMatch) {
       base.tolPlus = gdtTolMatch[1];
       base.max = gdtTolMatch[1];
@@ -292,7 +411,6 @@ export function parseDimensionCallout(
     return base;
   }
 
-  // 3. Identify Diameter / Radius / Angle prefix or markers
   let featureType: FeatureType = 'Linear';
   if (/(?:^|\s)(?:Ø|DIA\.?)\s*/i.test(working)) {
     featureType = 'Diameter';
@@ -302,7 +420,6 @@ export function parseDimensionCallout(
     working = working.replace(/^S?R\s*/i, '').trim();
   }
 
-  // 4. Angular dimension: "45° ± 0.5°", "45.0° +0.5°/-0.2°", "30°", "45 DEG ± 1 DEG"
   const angleAsymMatch = working.match(
     /^(\d+(?:\.\d+)?)\s*(?:°|DEG\.?)\s*([+-]\s*\d*\.?\d+)\s*(?:°|DEG\.?)?\s*\/?\s*([+-]\s*\d*\.?\d+)\s*(?:°|DEG\.?)?/i
   );
@@ -345,8 +462,11 @@ export function parseDimensionCallout(
   const angleSingleMatch = working.match(/^(\d+(?:\.\d+)?)\s*(?:°|DEG\.?)(?:\s|$)/i);
   if (angleSingleMatch) {
     const nomStr = angleSingleMatch[1];
-    const tolVal = defaults.angleDeg;
-    const tolStr = String(tolVal);
+    const tolVal =
+      defaults.mode === 'iso-2768'
+        ? lookupIso2768Angular(defaults.isoLinearClass)
+        : defaults.angleDeg;
+    const tolStr = formatDimensionNumber(tolVal, 2).replace(/\.?0+$/, '') || '0.5';
     const { min, max } = recalculateMinMax(nomStr, `+${tolStr}`, `-${tolStr}`);
     return {
       ...base,
@@ -362,7 +482,6 @@ export function parseDimensionCallout(
 
   const numPat = '(?:\\d+\\.\\d+|\\.\\d+|\\d+)';
 
-  // 5. Asymmetric bilateral / unilateral: ".500 +.002/-.001" or "12.5 +0.05 -0.02"
   const asymRegex = new RegExp(
     `^(${numPat})\\s*([+-]\\s*${numPat})\\s*(?:\\/\\s*)?([+-]\\s*${numPat})(?:\\s|$|[^0-9.])`
   );
@@ -388,7 +507,6 @@ export function parseDimensionCallout(
     };
   }
 
-  // 6. Symmetric bilateral: "1.250 ± .005" or "25.0 ±0.1"
   const symRegex = new RegExp(`^(${numPat})\\s*±\\s*(${numPat})(?:\\s|$|[^0-9.])`);
   const symMatch = working.match(symRegex);
   if (symMatch) {
@@ -407,7 +525,6 @@ export function parseDimensionCallout(
     };
   }
 
-  // 7. Limit dimensions: ".248 - .252", "12.45 - 12.55", or stacked two-line limits ".252\n.248"
   const limitRegex = new RegExp(`^(${numPat})\\s*(?:-|to|\\/)\\s*(${numPat})(?:\\s|$|[^0-9.])`, 'i');
   const limitMatch = working.match(limitRegex);
   if (limitMatch) {
@@ -436,7 +553,6 @@ export function parseDimensionCallout(
     }
   }
 
-  // Stacked limit dimensions across 2 lines (e.g. ".252\n.248" without signs)
   const rawLines = normalized
     .split('\n')
     .map((l) => l.replace(/^(?:\d+\s*[xX×]\s*)?(?:Ø|DIA\.?|S?R)\s*/i, '').trim())
@@ -468,17 +584,19 @@ export function parseDimensionCallout(
     }
   }
 
-  // 8. Reference / Basic dimension in parentheses or plain single nominal with decimal title-block lookup
   const isReference = /^\(.*\)$/.test(working) || /\bREF\b/i.test(working);
   const strippedWorking = working.replace(/^\(|\)$/g, '').trim();
-  const singleNomRegex = new RegExp(`^(${numPat})(?:\\s*(?:in\\.?|mm|MAX|MIN|REF|TYP|THRU|DEEP|DP)?)?(?:\\s|$)`, 'i');
+  const singleNomRegex = new RegExp(
+    `^(${numPat})(?:\\s*(?:in\\.?|mm|MAX|MIN|REF|TYP|THRU|DEEP|DP)?)?(?:\\s|$)`,
+    'i'
+  );
   const singleMatch = strippedWorking.match(singleNomRegex);
 
   if (singleMatch) {
     const nomStr = singleMatch[1];
+    const nomVal = Number(nomStr);
     const decimals = countDecimalPlaces(nomStr);
 
-    // If explicitly MAX/MIN or Reference, capture nominal without applying general ± tolerance
     if (isReference) {
       return {
         ...base,
@@ -509,9 +627,23 @@ export function parseDimensionCallout(
       };
     }
 
-    // Apply title-block decimal default tolerance
-    const { tol, tolDecimals } = lookupDecimalTolerance(decimals, defaults);
-    const tolStr = formatDimensionNumber(tol, tolDecimals);
+    const general = lookupGeneralTolerance(
+      nomVal,
+      decimals,
+      featureType,
+      detectedCalloutUnit,
+      defaults
+    );
+    if (!general) {
+      return {
+        ...base,
+        featureType,
+        nominal: nomStr,
+        units: detectedCalloutUnit,
+      };
+    }
+
+    const tolStr = formatDimensionNumber(general.tol, general.tolDecimals);
     const { min, max } = recalculateMinMax(nomStr, `+${tolStr}`, `-${tolStr}`);
     return {
       ...base,
@@ -525,7 +657,6 @@ export function parseDimensionCallout(
     };
   }
 
-  // Fallback: unparsed note or textual callout
   return {
     ...base,
     featureType: featureType === 'Linear' ? 'Note' : featureType,

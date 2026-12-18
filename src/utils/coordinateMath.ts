@@ -1,4 +1,11 @@
-import type { NormalizedPoint, NormalizedRect, ZoneGridConfig } from '../types';
+import type {
+  AlignmentKind,
+  BalloonItem,
+  DistributionKind,
+  NormalizedPoint,
+  NormalizedRect,
+  ZoneGridConfig,
+} from '../types';
 
 export interface PdfPoint {
   x: number;
@@ -42,9 +49,6 @@ export function normalizeRect(
   };
 }
 
-/**
- * Normalizes any PDF /Rotate angle into 0 | 90 | 180 | 270.
- */
 export function normalizeRotation(angle: number): 0 | 90 | 180 | 270 {
   const mod = ((Math.round(angle) % 360) + 360) % 360;
   if (mod === 90 || mod === 180 || mod === 270) {
@@ -53,13 +57,6 @@ export function normalizeRotation(angle: number): 0 | 90 | 180 | 270 {
   return 0;
 }
 
-/**
- * Converts normalized visual top-left coordinates (0..1, 0..1) into unrotated
- * PDF user-space points (bottom-left origin) used by pdf-lib.
- *
- * W = page.getSize().width (unrotated MediaBox width)
- * H = page.getSize().height (unrotated MediaBox height)
- */
 export function normalizedToPdfPoint(
   nx: number,
   ny: number,
@@ -70,33 +67,17 @@ export function normalizedToPdfPoint(
   const rot = normalizeRotation(rotationAngle);
   switch (rot) {
     case 90:
-      return {
-        x: ny * pageWidth,
-        y: nx * pageHeight,
-      };
+      return { x: ny * pageWidth, y: nx * pageHeight };
     case 180:
-      return {
-        x: (1 - nx) * pageWidth,
-        y: ny * pageHeight,
-      };
+      return { x: (1 - nx) * pageWidth, y: ny * pageHeight };
     case 270:
-      return {
-        x: (1 - ny) * pageWidth,
-        y: (1 - nx) * pageHeight,
-      };
+      return { x: (1 - ny) * pageWidth, y: (1 - nx) * pageHeight };
     case 0:
     default:
-      return {
-        x: nx * pageWidth,
-        y: (1 - ny) * pageHeight,
-      };
+      return { x: nx * pageWidth, y: (1 - ny) * pageHeight };
   }
 }
 
-/**
- * Inverse of normalizedToPdfPoint: converts PDF user-space points back to
- * visual top-left normalized coordinates (0..1, 0..1).
- */
 export function pdfPointToNormalized(
   px: number,
   py: number,
@@ -109,33 +90,17 @@ export function pdfPointToNormalized(
   const safeH = pageHeight || 1;
   switch (rot) {
     case 90:
-      return {
-        x: py / safeH,
-        y: px / safeW,
-      };
+      return { x: py / safeH, y: px / safeW };
     case 180:
-      return {
-        x: 1 - px / safeW,
-        y: py / safeH,
-      };
+      return { x: 1 - px / safeW, y: py / safeH };
     case 270:
-      return {
-        x: 1 - py / safeH,
-        y: 1 - px / safeW,
-      };
+      return { x: 1 - py / safeH, y: 1 - px / safeW };
     case 0:
     default:
-      return {
-        x: px / safeW,
-        y: 1 - py / safeH,
-      };
+      return { x: px / safeW, y: 1 - py / safeH };
   }
 }
 
-/**
- * Maps a normalized visual capture box into an axis-aligned rectangle in PDF
- * user-space points suitable for pdf-lib drawRectangle().
- */
 export function normalizedRectToPdfRect(
   rect: NormalizedRect,
   pageWidth: number,
@@ -146,13 +111,7 @@ export function normalizedRectToPdfRect(
     normalizedToPdfPoint(rect.x, rect.y, pageWidth, pageHeight, rotationAngle),
     normalizedToPdfPoint(rect.x + rect.w, rect.y, pageWidth, pageHeight, rotationAngle),
     normalizedToPdfPoint(rect.x, rect.y + rect.h, pageWidth, pageHeight, rotationAngle),
-    normalizedToPdfPoint(
-      rect.x + rect.w,
-      rect.y + rect.h,
-      pageWidth,
-      pageHeight,
-      rotationAngle
-    ),
+    normalizedToPdfPoint(rect.x + rect.w, rect.y + rect.h, pageWidth, pageHeight, rotationAngle),
   ];
   const xs = corners.map((c) => c.x);
   const ys = corners.map((c) => c.y);
@@ -168,10 +127,6 @@ export function normalizedRectToPdfRect(
   };
 }
 
-/**
- * Computes the nearest point on the perimeter of an axis-aligned box to a given
- * point (works in both top-left canvas space and bottom-left PDF space).
- */
 export function nearestPointOnBoxPerimeter(
   pt: { x: number; y: number },
   box: { minX: number; minY: number; maxX: number; maxY: number }
@@ -187,7 +142,6 @@ export function nearestPointOnBoxPerimeter(
     };
   }
 
-  // Point lies inside box: project to the closest of the 4 edges.
   const dLeft = pt.x - minX;
   const dRight = maxX - pt.x;
   const dTop = pt.y - minY;
@@ -200,11 +154,6 @@ export function nearestPointOnBoxPerimeter(
   return { x: pt.x, y: maxY };
 }
 
-/**
- * Computes the leader line segment from the balloon circle's outer edge to the
- * nearest point on the capture box perimeter so the leader never crosses over
- * balloon text or dimension text.
- */
 export function computeLeaderSegment(
   balloonCenter: { x: number; y: number },
   balloonRadius: number,
@@ -231,9 +180,72 @@ export function computeLeaderSegment(
 }
 
 /**
- * Computes the engineering drawing reference location (e.g. "Sht 1, Zone B4")
- * from normalized (0..1) visual top-left coordinates and the configured grid.
+ * Computes two wing points for a crisp filled arrowhead pointing at (x2, y2).
  */
+export function computeArrowheadWings(
+  segment: LeaderSegment,
+  headLength = 7,
+  headHalfWidth = 3.2
+): [PdfPoint, PdfPoint] {
+  const dx = segment.x2 - segment.x1;
+  const dy = segment.y2 - segment.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+
+  const baseX = segment.x2 - ux * headLength;
+  const baseY = segment.y2 - uy * headLength;
+
+  return [
+    { x: baseX + px * headHalfWidth, y: baseY + py * headHalfWidth },
+    { x: baseX - px * headHalfWidth, y: baseY - py * headHalfWidth },
+  ];
+}
+
+/**
+ * Generates polygon vertices centered at (0, 0) for non-circular balloon shapes
+ * ('hexagon', 'square', 'flag') in visual space (y-down or y-up symmetric).
+ */
+export function getBalloonShapeVertices(
+  shape: 'hexagon' | 'square' | 'flag',
+  radius: number
+): PdfPoint[] {
+  if (shape === 'square') {
+    const r = radius * 0.92;
+    return [
+      { x: -r, y: -r },
+      { x: r, y: -r },
+      { x: r, y: r },
+      { x: -r, y: r },
+    ];
+  }
+
+  if (shape === 'flag') {
+    // Aerospace/ASME pentagon inspection flag pointing right
+    const r = radius;
+    return [
+      { x: -r * 0.95, y: -r * 0.85 },
+      { x: r * 0.45, y: -r * 0.85 },
+      { x: r * 1.15, y: 0 },
+      { x: r * 0.45, y: r * 0.85 },
+      { x: -r * 0.95, y: r * 0.85 },
+    ];
+  }
+
+  // Regular flat-top hexagon
+  const pts: PdfPoint[] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i;
+    pts.push({
+      x: Math.cos(angle) * radius * 1.08,
+      y: Math.sin(angle) * radius * 1.08,
+    });
+  }
+  return pts;
+}
+
 export function computeDrawingZone(
   nx: number,
   ny: number,
@@ -257,10 +269,6 @@ export function computeDrawingZone(
   return `Sht ${pageNumber}, Zone ${rows[rowIdx]}${cols[colIdx]}`;
 }
 
-/**
- * Suggests a clean initial balloon placement just outside a capture box so
- * the balloon never covers the captured dimension or overflows sheet bounds.
- */
 export function suggestBalloonPositionForBox(
   box: NormalizedRect,
   offsetX = 0.032,
@@ -277,4 +285,65 @@ export function suggestBalloonPositionForBox(
     : clamp01(Math.min(0.96, box.y + box.h + offsetY));
 
   return { x, y };
+}
+
+/**
+ * Computes aligned normalized coordinates for a subset of selected balloons.
+ */
+export function computeAlignedPositions(
+  balloons: BalloonItem[],
+  selectedIds: Set<string>,
+  alignment: AlignmentKind
+): Map<string, NormalizedPoint> {
+  const targets = balloons.filter((b) => selectedIds.has(b.id));
+  const updates = new Map<string, NormalizedPoint>();
+  if (targets.length < 2) return updates;
+
+  if (alignment === 'left') {
+    const minX = Math.min(...targets.map((b) => b.x));
+    for (const b of targets) updates.set(b.id, { x: minX, y: b.y });
+  } else if (alignment === 'right') {
+    const maxX = Math.max(...targets.map((b) => b.x));
+    for (const b of targets) updates.set(b.id, { x: maxX, y: b.y });
+  } else if (alignment === 'top') {
+    const minY = Math.min(...targets.map((b) => b.y));
+    for (const b of targets) updates.set(b.id, { x: b.x, y: minY });
+  } else if (alignment === 'bottom') {
+    const maxY = Math.max(...targets.map((b) => b.y));
+    for (const b of targets) updates.set(b.id, { x: b.x, y: maxY });
+  }
+
+  return updates;
+}
+
+/**
+ * Evenly distributes 3 or more selected balloons horizontally or vertically
+ * between their outermost anchors.
+ */
+export function computeDistributedPositions(
+  balloons: BalloonItem[],
+  selectedIds: Set<string>,
+  axis: DistributionKind
+): Map<string, NormalizedPoint> {
+  const targets = balloons.filter((b) => selectedIds.has(b.id));
+  const updates = new Map<string, NormalizedPoint>();
+  if (targets.length < 3) return updates;
+
+  const sorted = [...targets].sort((a, b) =>
+    axis === 'horizontal' ? a.x - b.x : a.y - b.y
+  );
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const span = axis === 'horizontal' ? last.x - first.x : last.y - first.y;
+  const step = span / (sorted.length - 1);
+
+  sorted.forEach((b, idx) => {
+    if (axis === 'horizontal') {
+      updates.set(b.id, { x: clamp01(first.x + step * idx), y: b.y });
+    } else {
+      updates.set(b.id, { x: b.x, y: clamp01(first.y + step * idx) });
+    }
+  });
+
+  return updates;
 }

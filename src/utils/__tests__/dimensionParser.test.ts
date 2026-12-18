@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TOLERANCES,
   MM_DECIMAL_DEFAULTS,
+  type BalloonItem,
   type ToleranceDefaults,
 } from '../../types';
 import {
+  convertBalloonItemUnits,
   detectPrintUnitsFromText,
+  formatFeatureControlFrame,
   parseDimensionCallout,
   recalculateMinMax,
 } from '../dimensionParser';
@@ -19,6 +22,13 @@ const METRIC_DEFAULTS: ToleranceDefaults = {
   ...DEFAULT_TOLERANCES,
   units: 'mm',
   decimal: { ...MM_DECIMAL_DEFAULTS },
+};
+
+const ISO_M_DEFAULTS: ToleranceDefaults = {
+  ...METRIC_DEFAULTS,
+  mode: 'iso-2768',
+  isoLinearClass: 'm',
+  isoGeoClass: 'K',
 };
 
 describe('dimensionParser', () => {
@@ -95,6 +105,99 @@ describe('dimensionParser', () => {
     expect(mmX1.min).toBe('24.8');
     expect(mmX1.max).toBe('25.2');
     expect(mmX1.units).toBe('mm');
+  });
+
+  it('applies ISO 2768-1 lookup brackets when defaults.mode is iso-2768', () => {
+    // 50 mm in ISO 2768-m (>30..120 mm) -> ±0.3 mm
+    const linear = parseDimensionCallout('50', ISO_M_DEFAULTS);
+    expect(linear.nominal).toBe('50');
+    expect(linear.tolPlus).toBe('+0.3');
+    expect(linear.tolMinus).toBe('-0.3');
+    expect(linear.min).toBe('49.7');
+    expect(linear.max).toBe('50.3');
+
+    // R4 mm in ISO 2768-m broken edge (>3..6 mm) -> ±0.5 mm
+    const radius = parseDimensionCallout('R4', ISO_M_DEFAULTS);
+    expect(radius.featureType).toBe('Radius');
+    expect(radius.tolPlus).toBe('+0.5');
+    expect(radius.min).toBe('3.5');
+    expect(radius.max).toBe('4.5');
+
+    // 45° in ISO 2768-m default shorter leg (10..50 mm) -> ±0.5°
+    const angle = parseDimensionCallout('45°', ISO_M_DEFAULTS);
+    expect(angle.featureType).toBe('Angle');
+    expect(angle.min).toBe('44.5');
+    expect(angle.max).toBe('45.5');
+  });
+
+  it('converts BalloonItem dimensional fields accurately between inches and millimeters', () => {
+    const inchItem: BalloonItem = {
+      id: 'conv-1',
+      charNo: '1',
+      page: 1,
+      x: 0.5,
+      y: 0.5,
+      source: 'pdf-text',
+      refLocation: 'Sht 1, Zone B4',
+      designator: '',
+      requirement: '1.000 ±.005',
+      results: '',
+      tooling: '',
+      ncrNumber: '',
+      comments: '',
+      qty: '1',
+      featureType: 'Linear',
+      nominal: '1.000',
+      tolPlus: '+0.005',
+      tolMinus: '-0.005',
+      min: '0.995',
+      max: '1.005',
+      units: 'in',
+      inspectionMethod: '',
+      measuredValues: ['', '', ''],
+    };
+
+    const metricItem = convertBalloonItemUnits(inchItem, 'mm');
+    expect(metricItem.units).toBe('mm');
+    expect(Number(metricItem.nominal)).toBeCloseTo(25.4, 2);
+    expect(Number(metricItem.tolPlus)).toBeCloseTo(0.13, 2);
+    expect(Number(metricItem.min)).toBeCloseTo(25.27, 2);
+    expect(Number(metricItem.max)).toBeCloseTo(25.53, 2);
+
+    // Round-trip back to inch
+    const backToInch = convertBalloonItemUnits(metricItem, 'in');
+    expect(backToInch.units).toBe('in');
+    expect(Number(backToInch.nominal)).toBeCloseTo(1.0, 2);
+
+    // Non-linear angle units remain untouched
+    const angleItem: BalloonItem = { ...inchItem, units: 'deg', nominal: '45' };
+    expect(convertBalloonItemUnits(angleItem, 'mm')).toEqual(angleItem);
+  });
+
+  it('formats standardized GD&T Feature Control Frames cleanly', () => {
+    expect(
+      formatFeatureControlFrame({
+        symbol: '⌖',
+        diameterZone: true,
+        tolerance: '0.005',
+        materialModifier: 'Ⓜ',
+        datumA: 'a',
+        datumB: 'b',
+        datumC: 'c',
+      })
+    ).toBe('[⌖ | Ø0.005 Ⓜ | A | B | C]');
+
+    expect(
+      formatFeatureControlFrame({
+        symbol: '⏥',
+        diameterZone: false,
+        tolerance: '0.02',
+        materialModifier: '',
+        datumA: '',
+        datumB: '',
+        datumC: '',
+      })
+    ).toBe('[⏥ | 0.02]');
   });
 
   it('recalculates min/max cleanly on manual edits without float artifacts', () => {

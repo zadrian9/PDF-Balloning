@@ -1,5 +1,5 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { DrawingCanvas } from './components/DrawingCanvas';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { DrawingCanvas, type DrawingCanvasHandle } from './components/DrawingCanvas';
 import { InspectionTable } from './components/InspectionTable';
 import { SettingsModal } from './components/SettingsModal';
 import { Toolbar } from './components/Toolbar';
@@ -18,10 +18,87 @@ function safeExportStem(partNumber: string, fileName: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'print_inspection';
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
 export default function App() {
   const store = useProjectStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const canvasHandleRef = useRef<DrawingCanvasHandle>(null);
+
+  // Full CAD keyboard shortcuts (V/B/C, Ctrl+Z/Y, Delete/Backspace, Arrow nudge, Escape)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+
+      // Undo / Redo works even when not typing inside a text field
+      if (mod && !isEditableElement(e.target)) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          store.undo();
+          return;
+        }
+        if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          store.redo();
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (store.selectedIds.length > 0) {
+          store.setSelectedIds([]);
+        }
+        return;
+      }
+
+      if (isEditableElement(e.target) || settingsOpen) return;
+
+      const lower = e.key.toLowerCase();
+      if (!mod && lower === 'v') {
+        store.setTool('select');
+        return;
+      }
+      if (!mod && lower === 'b') {
+        store.setTool('balloon');
+        return;
+      }
+      if (!mod && lower === 'c') {
+        store.setTool('box');
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && store.selectedIds.length > 0) {
+        e.preventDefault();
+        store.deleteBalloons(store.selectedIds);
+        return;
+      }
+
+      if (
+        store.selectedIds.length > 0 &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.01 : 0.002;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        store.moveBalloonsByDelta(store.selectedIds, dx, dy);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [settingsOpen, store]);
 
   const handleSplitterPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -134,6 +211,7 @@ export default function App() {
       tolerances: store.tolerances,
       zoneGrid: store.zoneGrid,
       balloonStyle: store.balloonStyle,
+      numbering: store.numbering,
       balloons: store.balloons,
     });
     store.notify('Saved .balloon.json project file.', 'success');
@@ -152,10 +230,16 @@ export default function App() {
         onChangePage={store.setCurrentPage}
         zoom={store.zoom}
         onChangeZoom={store.setZoom}
+        onFitWidth={() => canvasHandleRef.current?.fitWidth()}
+        onFitPage={() => canvasHandleRef.current?.fitPage()}
         tool={store.tool}
         onChangeTool={store.setTool}
         ocrRotation={store.ocrRotation}
         onChangeOcrRotation={store.setOcrRotation}
+        canUndo={store.canUndo}
+        canRedo={store.canRedo}
+        onUndo={store.undo}
+        onRedo={store.redo}
         splitOrientation={store.splitOrientation}
         onToggleSplitOrientation={store.toggleSplitOrientation}
         theme={store.theme}
@@ -174,7 +258,6 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Resizable Split-Pane Workspace (Top/Bottom default, toggleable to Side-by-Side) */}
       <main
         ref={workspaceRef}
         className={`flex-1 min-h-0 flex ${isTopBottom ? 'flex-col' : 'flex-row'}`}
@@ -184,29 +267,44 @@ export default function App() {
           style={isTopBottom ? { height: primaryPct } : { width: primaryPct }}
         >
           <DrawingCanvas
+            ref={canvasHandleRef}
             pdfDoc={store.pdfDoc}
             currentPage={store.currentPage}
             zoom={store.zoom}
+            onChangeZoom={store.setZoom}
             tool={store.tool}
             ocrRotation={store.ocrRotation}
             balloons={store.balloons}
             balloonStyle={store.balloonStyle}
             zoneGrid={store.zoneGrid}
-            selectedId={store.selectedId}
+            selectedIds={store.selectedIds}
             isLoadingDoc={store.isLoadingDoc}
             isOcrRunning={store.isOcrRunning}
+            recentSessions={store.recentSessions}
+            resumeCandidate={store.resumeCandidate}
+            onResumeSession={store.resumeSession}
+            onDismissResume={store.dismissResumeCandidate}
+            onRemoveRecentSession={store.removeRecentSession}
+            onClearRecentSessions={store.clearRecentSessions}
             onSetOcrRunning={store.setIsOcrRunning}
-            onSelectBalloon={store.setSelectedId}
+            onSelectSingle={store.setSelectedId}
+            onToggleSelect={store.toggleSelectId}
+            onSetSelection={store.setSelectedIds}
             onAddManualBalloon={store.addManualBalloon}
             onAddCapturedBalloon={store.addCapturedBalloon}
-            onMoveBalloon={store.moveBalloon}
+            onMoveBalloonsByDelta={store.moveBalloonsByDelta}
+            onAlignSelected={store.alignSelectedBalloons}
+            onDistributeSelected={store.distributeSelectedBalloons}
+            onGroupSelected={store.groupSelectedBalloons}
+            onAddSubBalloon={store.addSubBalloon}
+            onUpdateBalloonBox={store.updateBalloonBox}
+            onApplyReReadText={store.applyReReadText}
             onOpenFile={store.openDrawingFile}
             onLoadSample={store.loadSampleDrawing}
             onNotify={store.notify}
           />
         </div>
 
-        {/* Hairline Resizable Split Divider */}
         <div
           role="separator"
           aria-orientation={isTopBottom ? 'horizontal' : 'vertical'}
@@ -229,12 +327,20 @@ export default function App() {
             onChangeTableMode={store.setTableMode}
             fairHeader={store.fairHeader}
             onChangeFairHeader={store.setFairHeader}
+            numbering={store.numbering}
+            onChangeNumbering={store.setNumbering}
             balloons={store.balloons}
-            selectedId={store.selectedId}
+            selectedIds={store.selectedIds}
+            activeUnits={store.tolerances.units}
             onSelectBalloon={store.selectBalloonAndFocusPage}
             onUpdateField={store.updateBalloonField}
             onDeleteBalloon={store.deleteBalloon}
             onRenumber={store.renumberBalloons}
+            onAddSubBalloon={store.addSubBalloon}
+            onInsertAfter={store.insertBalloonAfter}
+            onReorderBalloon={store.reorderBalloon}
+            onConvertRowUnits={store.convertBalloonUnitsById}
+            onConvertAllUnits={store.convertAllBalloonsUnits}
           />
         </div>
       </main>
@@ -251,7 +357,6 @@ export default function App() {
         onChangeZoneGrid={store.setZoneGrid}
       />
 
-      {/* Non-intrusive Toast Notification */}
       {store.toast && (
         <div
           role="status"

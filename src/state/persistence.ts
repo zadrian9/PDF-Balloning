@@ -1,16 +1,25 @@
 import {
   DEFAULT_BALLOON_STYLE,
   DEFAULT_FAIR_HEADER,
+  DEFAULT_NUMBERING_CONFIG,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
   type BalloonItem,
   type BalloonStyle,
   type FairHeader,
+  type NumberingConfig,
   type ProjectFileV1,
+  type RecentSessionSummary,
+  type StoredSessionRecord,
   type ToleranceDefaults,
   type ZoneGridConfig,
 } from '../types';
 import { triggerFileDownload } from '../utils/exportExcel';
+
+const DB_NAME = 'printballoon_local_db';
+const DB_VERSION = 1;
+const STORE_SESSIONS = 'sessions';
+const MAX_RECENT_SESSIONS = 12;
 
 export function serializeProjectJson(params: {
   fileName: string;
@@ -18,6 +27,7 @@ export function serializeProjectJson(params: {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  numbering?: NumberingConfig;
   balloons: BalloonItem[];
 }): string {
   const payload: ProjectFileV1 = {
@@ -28,6 +38,7 @@ export function serializeProjectJson(params: {
     tolerances: params.tolerances,
     zoneGrid: params.zoneGrid,
     balloonStyle: params.balloonStyle,
+    numbering: params.numbering ?? DEFAULT_NUMBERING_CONFIG,
     balloons: params.balloons,
   };
   return JSON.stringify(payload, null, 2);
@@ -107,6 +118,7 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
       },
     },
     balloonStyle: { ...DEFAULT_BALLOON_STYLE, ...(obj.balloonStyle ?? {}) },
+    numbering: { ...DEFAULT_NUMBERING_CONFIG, ...(obj.numbering ?? {}) },
     balloons: normalizedBalloons,
   };
 }
@@ -117,6 +129,7 @@ export function downloadProjectJson(params: {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  numbering?: NumberingConfig;
   balloons: BalloonItem[];
 }): void {
   const json = serializeProjectJson(params);
@@ -125,4 +138,144 @@ export function downloadProjectJson(params: {
     .replace(/[^a-zA-Z0-9._-]+/g, '_');
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   triggerFileDownload(blob, `${baseName}.balloon.json`);
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB Auto-Save & Recent Drawings (100% Local Browser Storage)
+// ---------------------------------------------------------------------------
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable in this environment.'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
+        const store = db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
+        store.createIndex('savedAt', 'savedAt', { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
+  });
+}
+
+export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      const store = tx.objectStore(STORE_SESSIONS);
+      // Store an isolated copy of pdfBytes so nothing can detach it
+      store.put({
+        ...record,
+        pdfBytes: record.pdfBytes.slice(),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    // Prune older records beyond MAX_RECENT_SESSIONS
+    const all = await listRecentSessions();
+    if (all.length > MAX_RECENT_SESSIONS) {
+      const toRemove = all.slice(MAX_RECENT_SESSIONS);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+        const store = tx.objectStore(STORE_SESSIONS);
+        for (const item of toRemove) {
+          store.delete(item.id);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+    db.close();
+  } catch {
+    // Gracefully degrade if private browsing blocks IndexedDB
+  }
+}
+
+export async function listRecentSessions(): Promise<RecentSessionSummary[]> {
+  try {
+    const db = await openDatabase();
+    const records = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
+      const store = tx.objectStore(STORE_SESSIONS);
+      const req = store.getAll();
+      req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+
+    return records
+      .map((r) => ({
+        id: r.id,
+        fileName: r.fileName,
+        savedAt: r.savedAt,
+        pageCount: r.pageCount,
+        balloonCount: r.balloonCount,
+        partNumber: r.partNumber,
+      }))
+      .sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
+  } catch {
+    return [];
+  }
+}
+
+export async function loadSessionFromIndexedDb(
+  id: string
+): Promise<StoredSessionRecord | null> {
+  try {
+    const db = await openDatabase();
+    const record = await new Promise<StoredSessionRecord | undefined>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
+      const store = tx.objectStore(STORE_SESSIONS);
+      const req = store.get(id);
+      req.onsuccess = () => resolve(req.result as StoredSessionRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!record) return null;
+    // Ensure Uint8Array after structured clone
+    const bytes =
+      record.pdfBytes instanceof Uint8Array
+        ? record.pdfBytes
+        : new Uint8Array(record.pdfBytes as ArrayBufferLike);
+    return { ...record, pdfBytes: bytes };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteSessionFromIndexedDb(id: string): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      tx.objectStore(STORE_SESSIONS).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function clearAllSessionsFromIndexedDb(): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
+      tx.objectStore(STORE_SESSIONS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
 }

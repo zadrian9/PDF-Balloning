@@ -1,7 +1,9 @@
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import type { BalloonItem, BalloonStyle } from '../types';
 import {
+  computeArrowheadWings,
   computeLeaderSegment,
+  getBalloonShapeVertices,
   normalizeRotation,
   normalizedRectToPdfRect,
   normalizedToPdfPoint,
@@ -27,11 +29,6 @@ function parseHexToRgb(hex: string) {
   );
 }
 
-/**
- * Computes the exact pdf-lib drawText origin & rotation angle so the balloon
- * label renders visually upright and centered inside the balloon circle on
- * 0°, 90°, 180°, and 270° rotated PDF pages.
- */
 export function computeRotatedTextPlacement(
   centerX: number,
   centerY: number,
@@ -42,37 +39,55 @@ export function computeRotatedTextPlacement(
   const rot = normalizeRotation(rotationAngle);
   switch (rot) {
     case 90:
-      return {
-        x: centerX + capHeight / 2,
-        y: centerY - textWidth / 2,
-        rotateDeg: 90,
-      };
+      return { x: centerX + capHeight / 2, y: centerY - textWidth / 2, rotateDeg: 90 };
     case 180:
-      return {
-        x: centerX + textWidth / 2,
-        y: centerY + capHeight / 2,
-        rotateDeg: 180,
-      };
+      return { x: centerX + textWidth / 2, y: centerY + capHeight / 2, rotateDeg: 180 };
     case 270:
-      return {
-        x: centerX - capHeight / 2,
-        y: centerY + textWidth / 2,
-        rotateDeg: 270,
-      };
+      return { x: centerX - capHeight / 2, y: centerY + textWidth / 2, rotateDeg: 270 };
     case 0:
     default:
-      return {
-        x: centerX - textWidth / 2,
-        y: centerY - capHeight / 2,
-        rotateDeg: 0,
-      };
+      return { x: centerX - textWidth / 2, y: centerY - capHeight / 2, rotateDeg: 0 };
   }
 }
 
 /**
- * Stamps true vector balloons, centered numbers, perimeter-anchored leader
- * lines, and optional capture boxes directly onto untouched PDF bytes without
- * rasterizing the engineering drawing.
+ * Rotates a 2D offset vector (dx, dy) in SVG y-down space into pdf-lib's
+ * drawSvgPath relative y-down space compensated for PDF /Rotate angle.
+ */
+function rotateVertexForPdfPage(
+  dx: number,
+  dy: number,
+  rot: 0 | 90 | 180 | 270
+): { x: number; y: number } {
+  // Visual right (+dx) and visual down (+dy) mapped to PDF (x-right, y-down-for-svgPath)
+  switch (rot) {
+    case 90:
+      return { x: dy, y: -dx };
+    case 180:
+      return { x: -dx, y: -dy };
+    case 270:
+      return { x: -dy, y: dx };
+    case 0:
+    default:
+      return { x: dx, y: dy };
+  }
+}
+
+function buildClosedSvgPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  const [first, ...rest] = points;
+  const segments = [`M ${first.x.toFixed(2)} ${first.y.toFixed(2)}`];
+  for (const p of rest) {
+    segments.push(`L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`);
+  }
+  segments.push('Z');
+  return segments.join(' ');
+}
+
+/**
+ * Stamps true vector balloons (circle, hexagon, square, or flag), upright
+ * centered numerals, perimeter-anchored leader lines (with optional vector
+ * arrowheads), and optional capture boxes directly onto untouched PDF bytes.
  */
 export async function exportBalloonedPdfBytes(
   originalPdfBytes: Uint8Array,
@@ -87,6 +102,7 @@ export async function exportBalloonedPdfBytes(
   const fillColor = parseHexToRgb(style.fillColor);
   const textColor = parseHexToRgb(style.textColor);
   const radiusPt = Math.max(7, Math.min(28, style.radiusPx));
+  const fontScale = Math.max(0.7, Math.min(1.3, style.fontScale ?? 1));
 
   for (const item of balloons) {
     const pageIdx = item.page - 1;
@@ -98,7 +114,7 @@ export async function exportBalloonedPdfBytes(
 
     const center = normalizedToPdfPoint(item.x, item.y, pageW, pageH, rot);
 
-    // 1. Optional capture box + perimeter-anchored leader line
+    // 1. Optional capture box + perimeter-anchored leader line / arrow
     if (item.box) {
       const pdfBox = normalizedRectToPdfRect(item.box, pageW, pageH, rot);
 
@@ -129,31 +145,63 @@ export async function exportBalloonedPdfBytes(
             end: { x: segment.x2, y: segment.y2 },
             thickness: 1.15,
             color: strokeColor,
-            opacity: 0.9,
+            opacity: 0.92,
           });
+
+          if (style.leaderStyle === 'arrow') {
+            const [w1, w2] = computeArrowheadWings(segment, 7.5, 3.2);
+            // drawSvgPath uses y-down relative to anchor (segment.x2, segment.y2)
+            const arrowPath = buildClosedSvgPath([
+              { x: 0, y: 0 },
+              { x: w1.x - segment.x2, y: -(w1.y - segment.y2) },
+              { x: w2.x - segment.x2, y: -(w2.y - segment.y2) },
+            ]);
+            page.drawSvgPath(arrowPath, {
+              x: segment.x2,
+              y: segment.y2,
+              color: strokeColor,
+              opacity: 0.95,
+            });
+          }
         }
       }
     }
 
-    // 2. Vector balloon ring (default: crisp red ring, white fill, red numeral)
-    page.drawCircle({
-      x: center.x,
-      y: center.y,
-      size: radiusPt,
-      color: fillColor,
-      opacity: style.fillOpacity,
-      borderColor: strokeColor,
-      borderWidth: 1.6,
-    });
+    // 2. Vector balloon shape
+    if (style.shape === 'circle') {
+      page.drawCircle({
+        x: center.x,
+        y: center.y,
+        size: radiusPt,
+        color: fillColor,
+        opacity: style.fillOpacity,
+        borderColor: strokeColor,
+        borderWidth: 1.6,
+      });
+    } else {
+      const verts = getBalloonShapeVertices(style.shape, radiusPt).map((v) =>
+        rotateVertexForPdfPage(v.x, v.y, rot)
+      );
+      const svgPath = buildClosedSvgPath(verts);
+      page.drawSvgPath(svgPath, {
+        x: center.x,
+        y: center.y,
+        color: fillColor,
+        opacity: style.fillOpacity,
+        borderColor: strokeColor,
+        borderWidth: 1.6,
+      });
+    }
 
     // 3. Visually upright, centered characteristic number
     const label = item.charNo || '?';
-    const fontSize =
+    const baseSize =
       label.length <= 2
         ? radiusPt * 0.95
         : label.length === 3
           ? radiusPt * 0.76
           : radiusPt * 0.62;
+    const fontSize = baseSize * fontScale;
     const textWidth = font.widthOfTextAtSize(label, fontSize);
     const capHeight = fontSize * 0.72;
     const placement = computeRotatedTextPlacement(

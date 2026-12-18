@@ -201,4 +201,44 @@ describe('Local Vector PDF, ExcelJS, CSV, and JSON Exports', () => {
     const sheet2Text = await extractFullPageVectorText(doc, 2);
     expect(sheet2Text).toContain('1.875 +/-.003');
   });
+
+  it('stamps hexagon, square, and flag vector shapes with arrowheads onto 90° and 270° rotated PDFs', async () => {
+    const srcDoc = await PDFDocument.create();
+    const p1 = srcDoc.addPage([792, 1224]);
+    p1.setRotation(degrees(90));
+    const p2 = srcDoc.addPage([792, 1224]);
+    p2.setRotation(degrees(270));
+    const originalBytes = await srcDoc.save();
+
+    for (const shape of ['hexagon', 'square', 'flag'] as const) {
+      const exported = await exportBalloonedPdfBytes(originalBytes, SAMPLE_BALLOONS, {
+        ...DEFAULT_BALLOON_STYLE,
+        shape,
+        leaderStyle: 'arrow',
+        fillOpacity: 0.85,
+        fontScale: 1.15,
+      });
+      const outDoc = await PDFDocument.load(exported);
+      expect(outDoc.getPageCount()).toBe(2);
+      expect(outDoc.getPage(0).getRotation().angle).toBe(90);
+      expect(outDoc.getPage(1).getRotation().angle).toBe(270);
+      expect(exported.byteLength).toBeGreaterThan(originalBytes.byteLength);
+    }
+  });
+
+  it('renumbers grouped sub-balloons cleanly in both decimal (2.1/2.2) and alpha (2A/2B) modes', async () => {
+    const { renumberPreservingGroups } = await import('../../state/useProjectStore');
+    const grouped: BalloonItem[] = [
+      { ...SAMPLE_BALLOONS[0], id: 'i-1', charNo: '9' },
+      { ...SAMPLE_BALLOONS[1], id: 'i-2', charNo: '10', groupId: 'grp-a' },
+      { ...SAMPLE_BALLOONS[1], id: 'i-3', charNo: '11', groupId: 'grp-a' },
+      { ...SAMPLE_BALLOONS[0], id: 'i-4', charNo: '12' },
+    ];
+
+    const dec = renumberPreservingGroups(grouped, 'decimal');
+    expect(dec.map((b) => b.charNo)).toEqual(['1', '2.1', '2.2', '3']);
+
+    const alpha = renumberPreservingGroups(grouped, 'alpha');
+    expect(alpha.map((b) => b.charNo)).toEqual(['1', '2A', '2B', '3']);
+  });
 });

@@ -30,13 +30,19 @@ export type PrintUnitMode = 'auto' | 'in' | 'mm';
 
 export type ToolMode = 'select' | 'balloon' | 'box';
 
-export type OcrRotation = 0 | 90 | 270;
+export type OcrRotation = 'auto' | 0 | 90 | 270;
 
 export type TableMode = 'as9102' | 'shop';
 
 export type SplitOrientation = 'horizontal' | 'vertical';
 
 export type ThemeMode = 'light' | 'dark';
+
+export type SubNumberStyle = 'decimal' | 'alpha';
+
+export type AlignmentKind = 'left' | 'right' | 'top' | 'bottom';
+
+export type DistributionKind = 'horizontal' | 'vertical';
 
 export interface BalloonItem {
   id: string;
@@ -84,6 +90,9 @@ export interface DecimalToleranceTable {
   x4: number; // .XXXX
 }
 
+export type Iso2768LinearClass = 'f' | 'm' | 'c' | 'v';
+export type Iso2768GeoClass = 'H' | 'K' | 'L';
+
 export interface ToleranceDefaults {
   mode: 'asme-decimal' | 'iso-2768';
   unitPreference: PrintUnitMode; // 'auto' follows print units
@@ -92,8 +101,8 @@ export interface ToleranceDefaults {
   detectionNote: string;
   decimal: DecimalToleranceTable;
   angleDeg: number;
-  isoLinearClass: 'f' | 'm' | 'c' | 'v';
-  isoGeoClass: 'H' | 'K' | 'L';
+  isoLinearClass: Iso2768LinearClass;
+  isoGeoClass: Iso2768GeoClass;
 }
 
 export interface ZoneGridConfig {
@@ -109,13 +118,19 @@ export interface ZoneGridConfig {
 
 export interface BalloonStyle {
   shape: 'circle' | 'hexagon' | 'square' | 'flag';
-  radiusPx: number; // Base display radius at zoom 1.0 (maps cleanly to PDF pts)
+  radiusPx: number; // Base display radius at zoom 1.0 (maps 1:1 to PDF pts)
+  fontScale: number; // 0.7..1.3 relative numeral size
   strokeColor: string;
   fillColor: string;
   textColor: string;
   fillOpacity: number;
   showCaptureBoxes: boolean;
   leaderStyle: 'line' | 'arrow' | 'none';
+}
+
+export interface NumberingConfig {
+  subNumberStyle: SubNumberStyle;
+  freezeNumbering: boolean;
 }
 
 export interface ProjectFileV1 {
@@ -126,7 +141,29 @@ export interface ProjectFileV1 {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  numbering?: NumberingConfig;
   balloons: BalloonItem[];
+}
+
+export interface StoredSessionRecord {
+  id: string;
+  fileName: string;
+  savedAt: string;
+  currentPage: number;
+  pageCount: number;
+  balloonCount: number;
+  partNumber: string;
+  pdfBytes: Uint8Array;
+  project: ProjectFileV1;
+}
+
+export interface RecentSessionSummary {
+  id: string;
+  fileName: string;
+  savedAt: string;
+  pageCount: number;
+  balloonCount: number;
+  partNumber: string;
 }
 
 export const INCH_DECIMAL_DEFAULTS: DecimalToleranceTable = {
@@ -164,12 +201,18 @@ export const DEFAULT_ZONE_GRID: ZoneGridConfig = {
 export const DEFAULT_BALLOON_STYLE: BalloonStyle = {
   shape: 'circle',
   radiusPx: 13,
+  fontScale: 1,
   strokeColor: '#DC2626',
   fillColor: '#FFFFFF',
   textColor: '#DC2626',
   fillOpacity: 1,
   showCaptureBoxes: true,
   leaderStyle: 'line',
+};
+
+export const DEFAULT_NUMBERING_CONFIG: NumberingConfig = {
+  subNumberStyle: 'decimal',
+  freezeNumbering: true,
 };
 
 export const DEFAULT_FAIR_HEADER: FairHeader = {

@@ -1,17 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_BALLOON_STYLE,
   DEFAULT_FAIR_HEADER,
+  DEFAULT_NUMBERING_CONFIG,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
+  type AlignmentKind,
   type BalloonItem,
   type BalloonSource,
   type BalloonStyle,
+  type DistributionKind,
   type FairHeader,
   type NormalizedRect,
+  type NumberingConfig,
   type OcrRotation,
   type PrintUnitMode,
+  type RecentSessionSummary,
   type SplitOrientation,
+  type SubNumberStyle,
   type TableMode,
   type ThemeMode,
   type ToleranceDefaults,
@@ -20,10 +26,13 @@ import {
 } from '../types';
 import {
   clamp01,
+  computeAlignedPositions,
+  computeDistributedPositions,
   computeDrawingZone,
   suggestBalloonPositionForBox,
 } from '../utils/coordinateMath';
 import {
+  convertBalloonItemUnits,
   detectPrintUnitsFromText,
   getDefaultDecimalTableForUnits,
   parseDimensionCallout,
@@ -36,7 +45,14 @@ import {
   wrapImageFileAsPdf,
   type PdfDocumentProxy,
 } from '../utils/pdfEngine';
-import { parseProjectJson } from './persistence';
+import {
+  clearAllSessionsFromIndexedDb,
+  deleteSessionFromIndexedDb,
+  listRecentSessions,
+  loadSessionFromIndexedDb,
+  parseProjectJson,
+  saveSessionToIndexedDb,
+} from './persistence';
 
 export interface ToastNotice {
   id: number;
@@ -44,7 +60,21 @@ export interface ToastNotice {
   message: string;
 }
 
-function nextSequentialCharNo(balloons: BalloonItem[]): string {
+interface HistorySnapshot {
+  balloons: BalloonItem[];
+  fairHeader: FairHeader;
+}
+
+const MAX_UNDO_STEPS = 80;
+
+function makeId(prefix = 'b'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function nextSequentialBaseNumber(balloons: BalloonItem[]): number {
   let maxNum = 0;
   for (const b of balloons) {
     const match = b.charNo.match(/^(\d+)/);
@@ -53,18 +83,49 @@ function nextSequentialCharNo(balloons: BalloonItem[]): string {
       if (n > maxNum) maxNum = n;
     }
   }
-  return String(maxNum + 1);
+  return maxNum + 1;
 }
 
-function makeId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+function formatSubCharNo(baseNum: number, indexZeroBased: number, style: SubNumberStyle): string {
+  if (style === 'alpha') {
+    const letter = String.fromCharCode(65 + (indexZeroBased % 26));
+    const suffix = indexZeroBased >= 26 ? String(Math.floor(indexZeroBased / 26)) : '';
+    return `${baseNum}${letter}${suffix}`;
   }
-  return `b-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return `${baseNum}.${indexZeroBased + 1}`;
+}
+
+/**
+ * Sequentially renumbers balloons 1..N while keeping grouped sub-balloons
+ * cleanly labeled (e.g., 5.1, 5.2 or 5A, 5B).
+ */
+export function renumberPreservingGroups(
+  balloons: BalloonItem[],
+  subStyle: SubNumberStyle
+): BalloonItem[] {
+  let nextBase = 1;
+  const groupBaseMap = new Map<string, number>();
+  const groupCounter = new Map<string, number>();
+
+  return balloons.map((b) => {
+    if (b.groupId) {
+      let base = groupBaseMap.get(b.groupId);
+      if (base === undefined) {
+        base = nextBase++;
+        groupBaseMap.set(b.groupId, base);
+        groupCounter.set(b.groupId, 0);
+      }
+      const idx = groupCounter.get(b.groupId) ?? 0;
+      groupCounter.set(b.groupId, idx + 1);
+      return { ...b, charNo: formatSubCharNo(base, idx, subStyle) };
+    }
+    return { ...b, charNo: String(nextBase++) };
+  });
 }
 
 export function useProjectStore() {
-  // Document state (originalPdfBytes is kept immutable for pdf-lib export)
+  // Document state
+  const [sessionId, setSessionId] = useState<string>(() => makeId('sess'));
   const [originalPdfBytes, setOriginalPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentProxy | null>(null);
   const [fileName, setFileName] = useState<string>('');
@@ -78,11 +139,28 @@ export function useProjectStore() {
   const [tolerances, setTolerances] = useState<ToleranceDefaults>(DEFAULT_TOLERANCES);
   const [zoneGrid, setZoneGrid] = useState<ZoneGridConfig>(DEFAULT_ZONE_GRID);
   const [balloonStyle, setBalloonStyle] = useState<BalloonStyle>(DEFAULT_BALLOON_STYLE);
+  const [numbering, setNumbering] = useState<NumberingConfig>(DEFAULT_NUMBERING_CONFIG);
   const [balloons, setBalloons] = useState<BalloonItem[]>([]);
+
+  // Undo / Redo History (80 steps)
+  const pastRef = useRef<HistorySnapshot[]>([]);
+  const futureRef = useRef<HistorySnapshot[]>([]);
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+
+  // Latest state refs for synchronous history capture
+  const balloonsRef = useRef(balloons);
+  balloonsRef.current = balloons;
+  const fairHeaderRef = useRef(fairHeader);
+  fairHeaderRef.current = fairHeader;
+
+  // IndexedDB crash recovery & recent drawings
+  const [recentSessions, setRecentSessions] = useState<RecentSessionSummary[]>([]);
+  const [resumeCandidate, setResumeCandidate] = useState<RecentSessionSummary | null>(null);
+  const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
 
   // Workspace UX state
   const [tool, setTool] = useState<ToolMode>('box');
-  const [ocrRotation, setOcrRotation] = useState<OcrRotation>(0);
+  const [ocrRotation, setOcrRotation] = useState<OcrRotation>('auto');
   const [tableMode, setTableMode] = useState<TableMode>('as9102');
   const [splitOrientation, setSplitOrientation] = useState<SplitOrientation>('horizontal');
   const [splitRatio, setSplitRatio] = useState<number>(0.58);
@@ -93,10 +171,12 @@ export function useProjectStore() {
     }
     return 'light';
   });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isOcrRunning, setIsOcrRunning] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+
+  const selectedId = selectedIds[0] ?? null;
 
   // Sync Tailwind v4 .dark class on <html>
   useEffect(() => {
@@ -109,9 +189,71 @@ export function useProjectStore() {
     try {
       window.localStorage.setItem('printballoon.theme', theme);
     } catch {
-      // Ignore storage restrictions
+      // Ignore
     }
   }, [theme]);
+
+  // Load recent sessions from IndexedDB on boot
+  useEffect(() => {
+    let active = true;
+    listRecentSessions().then((list) => {
+      if (!active) return;
+      setRecentSessions(list);
+      if (list.length > 0) {
+        setResumeCandidate(list[0]);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Debounced (~1s) IndexedDB auto-save whenever document or project data changes
+  useEffect(() => {
+    if (!originalPdfBytes || !fileName) return;
+
+    const timer = window.setTimeout(async () => {
+      const savedAt = new Date().toISOString();
+      await saveSessionToIndexedDb({
+        id: sessionId,
+        fileName,
+        savedAt,
+        currentPage,
+        pageCount,
+        balloonCount: balloons.length,
+        partNumber: fairHeader.partNumber,
+        pdfBytes: originalPdfBytes,
+        project: {
+          version: 1,
+          savedAt,
+          fileName,
+          fairHeader,
+          tolerances,
+          zoneGrid,
+          balloonStyle,
+          numbering,
+          balloons,
+        },
+      });
+      setLastAutoSavedAt(savedAt);
+      const list = await listRecentSessions();
+      setRecentSessions(list);
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    sessionId,
+    originalPdfBytes,
+    fileName,
+    currentPage,
+    pageCount,
+    fairHeader,
+    tolerances,
+    zoneGrid,
+    balloonStyle,
+    numbering,
+    balloons,
+  ]);
 
   const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
     const id = Date.now();
@@ -121,11 +263,65 @@ export function useProjectStore() {
     }, 4200);
   }, []);
 
+  const syncHistoryMeta = useCallback(() => {
+    setHistoryMeta({
+      canUndo: pastRef.current.length > 0,
+      canRedo: futureRef.current.length > 0,
+    });
+  }, []);
+
+  const pushHistorySnapshot = useCallback(() => {
+    const snapshot: HistorySnapshot = {
+      balloons: balloonsRef.current,
+      fairHeader: fairHeaderRef.current,
+    };
+    pastRef.current = [...pastRef.current.slice(-(MAX_UNDO_STEPS - 1)), snapshot];
+    futureRef.current = [];
+    syncHistoryMeta();
+  }, [syncHistoryMeta]);
+
+  const clearHistory = useCallback(() => {
+    pastRef.current = [];
+    futureRef.current = [];
+    syncHistoryMeta();
+  }, [syncHistoryMeta]);
+
+  const undo = useCallback(() => {
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push({
+      balloons: balloonsRef.current,
+      fairHeader: fairHeaderRef.current,
+    });
+    setBalloons(prev.balloons);
+    setFairHeader(prev.fairHeader);
+    setSelectedIds((ids) => ids.filter((id) => prev.balloons.some((b) => b.id === id)));
+    syncHistoryMeta();
+  }, [syncHistoryMeta]);
+
+  const redo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    pastRef.current.push({
+      balloons: balloonsRef.current,
+      fairHeader: fairHeaderRef.current,
+    });
+    setBalloons(next.balloons);
+    setFairHeader(next.fairHeader);
+    setSelectedIds((ids) => ids.filter((id) => next.balloons.some((b) => b.id === id)));
+    syncHistoryMeta();
+  }, [syncHistoryMeta]);
+
   const loadBytesIntoViewer = useCallback(
     async (
       bytes: Uint8Array,
       name: string,
-      options: { preserveBalloons: boolean; defaultHeader?: Partial<FairHeader> }
+      options: {
+        preserveBalloons: boolean;
+        defaultHeader?: Partial<FairHeader>;
+        sessionIdOverride?: string;
+        restoredPage?: number;
+      }
     ) => {
       setIsLoadingDoc(true);
       try {
@@ -139,46 +335,64 @@ export function useProjectStore() {
         });
         setFileName(name);
         setPageCount(doc.numPages);
-        setCurrentPage((prev) => (options.preserveBalloons ? Math.min(prev, doc.numPages) : 1));
+        setResumeCandidate(null);
 
-        // Auto-detect native units from print vector text (following units on print)
+        if (options.sessionIdOverride) {
+          setSessionId(options.sessionIdOverride);
+        } else if (!options.preserveBalloons) {
+          setSessionId(makeId('sess'));
+        }
+
+        const nextPage = options.restoredPage
+          ? Math.min(doc.numPages, Math.max(1, options.restoredPage))
+          : options.preserveBalloons
+            ? Math.min(currentPage, doc.numPages)
+            : 1;
+        setCurrentPage(nextPage);
+
         const page1Text = await extractFullPageVectorText(doc, 1).catch(() => '');
         const detection = detectPrintUnitsFromText(page1Text);
-        setTolerances((prev) => {
-          const effectiveUnits =
-            prev.unitPreference === 'auto' ? detection.units : prev.unitPreference;
-          const unitChanged = effectiveUnits !== prev.units;
-          return {
-            ...prev,
-            units: effectiveUnits,
-            detectedUnits: detection.units,
-            detectionNote: detection.reason,
-            decimal: unitChanged ? getDefaultDecimalTableForUnits(effectiveUnits) : prev.decimal,
-          };
-        });
+        if (!options.sessionIdOverride) {
+          setTolerances((prev) => {
+            const effectiveUnits =
+              prev.unitPreference === 'auto' ? detection.units : prev.unitPreference;
+            const unitChanged = effectiveUnits !== prev.units;
+            return {
+              ...prev,
+              units: effectiveUnits,
+              detectedUnits: detection.units,
+              detectionNote: detection.reason,
+              decimal: unitChanged ? getDefaultDecimalTableForUnits(effectiveUnits) : prev.decimal,
+            };
+          });
+        }
 
         if (options.preserveBalloons) {
-          setBalloons((prev) =>
-            prev.map((b) => ({
-              ...b,
-              page: Math.min(b.page, doc.numPages),
-            }))
-          );
-          notify(
-            `Swapped revision to "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}). All characteristics preserved.`,
-            'success'
-          );
+          if (!options.sessionIdOverride) {
+            pushHistorySnapshot();
+            setBalloons((prev) =>
+              prev.map((b) => ({
+                ...b,
+                page: Math.min(b.page, doc.numPages),
+              }))
+            );
+            notify(
+              `Swapped revision to "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}). All characteristics preserved.`,
+              'success'
+            );
+          }
         } else {
+          clearHistory();
           setBalloons([]);
-          setSelectedId(null);
+          setSelectedIds([]);
           if (options.defaultHeader) {
             setFairHeader({ ...DEFAULT_FAIR_HEADER, ...options.defaultHeader });
           } else {
             const stem = name.replace(/\.[^.]+$/, '');
-            setFairHeader((prev) => ({
-              ...prev,
-              partNumber: prev.partNumber || stem,
-            }));
+            setFairHeader({
+              ...DEFAULT_FAIR_HEADER,
+              partNumber: stem,
+            });
           }
           notify(
             `Loaded "${name}" (${doc.numPages} ${doc.numPages === 1 ? 'sheet' : 'sheets'}) · ${detection.reason}`,
@@ -192,7 +406,7 @@ export function useProjectStore() {
         setIsLoadingDoc(false);
       }
     },
-    [notify]
+    [clearHistory, currentPage, notify, pushHistorySnapshot]
   );
 
   const openDrawingFile = useCallback(
@@ -202,12 +416,14 @@ export function useProjectStore() {
         try {
           const text = await file.text();
           const project = parseProjectJson(text);
+          pushHistorySnapshot();
           setFairHeader(project.fairHeader);
           setTolerances(project.tolerances);
           setZoneGrid(project.zoneGrid);
           setBalloonStyle(project.balloonStyle);
+          if (project.numbering) setNumbering(project.numbering);
           setBalloons(project.balloons);
-          setSelectedId(project.balloons[0]?.id ?? null);
+          setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
           notify(
             `Loaded project "${file.name}" (${project.balloons.length} characteristics).`,
             'success'
@@ -224,10 +440,7 @@ export function useProjectStore() {
         return;
       }
 
-      if (
-        file.type.startsWith('image/') ||
-        /\.(png|jpe?g|webp|bmp|gif)$/i.test(lower)
-      ) {
+      if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(lower)) {
         setIsLoadingDoc(true);
         try {
           const pdfBytes = await wrapImageFileAsPdf(file);
@@ -244,7 +457,7 @@ export function useProjectStore() {
 
       notify('Unsupported file type. Open a PDF, PNG/JPG scan, or .balloon.json file.', 'warning');
     },
-    [loadBytesIntoViewer, notify]
+    [loadBytesIntoViewer, notify, pushHistorySnapshot]
   );
 
   const swapPdfRevision = useCallback(
@@ -253,16 +466,13 @@ export function useProjectStore() {
       if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await loadBytesIntoViewer(bytes, file.name, { preserveBalloons: true });
-      } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(lower)) {
+      } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(lower)) {
         setIsLoadingDoc(true);
         try {
           const bytes = await wrapImageFileAsPdf(file);
           await loadBytesIntoViewer(bytes, file.name, { preserveBalloons: true });
         } catch (err) {
-          notify(
-            err instanceof Error ? err.message : 'Unable to wrap image revision.',
-            'error'
-          );
+          notify(err instanceof Error ? err.message : 'Unable to wrap image revision.', 'error');
           setIsLoadingDoc(false);
         }
       } else {
@@ -291,17 +501,69 @@ export function useProjectStore() {
     }
   }, [loadBytesIntoViewer, notify]);
 
+  const resumeSession = useCallback(
+    async (id: string) => {
+      setIsLoadingDoc(true);
+      try {
+        const rec = await loadSessionFromIndexedDb(id);
+        if (!rec) {
+          notify('Saved session could not be found in browser storage.', 'warning');
+          setIsLoadingDoc(false);
+          return;
+        }
+        clearHistory();
+        setFairHeader(rec.project.fairHeader);
+        setTolerances(rec.project.tolerances);
+        setZoneGrid(rec.project.zoneGrid);
+        setBalloonStyle({ ...DEFAULT_BALLOON_STYLE, ...rec.project.balloonStyle });
+        setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(rec.project.numbering ?? {}) });
+        setBalloons(rec.project.balloons);
+        setSelectedIds(rec.project.balloons[0] ? [rec.project.balloons[0].id] : []);
+
+        await loadBytesIntoViewer(rec.pdfBytes, rec.fileName, {
+          preserveBalloons: true,
+          sessionIdOverride: rec.id,
+          restoredPage: rec.currentPage,
+        });
+        notify(
+          `Resumed "${rec.fileName}" (${rec.project.balloons.length} characteristics restored).`,
+          'success'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to resume saved session.', 'error');
+        setIsLoadingDoc(false);
+      }
+    },
+    [clearHistory, loadBytesIntoViewer, notify]
+  );
+
+  const removeRecentSession = useCallback(async (id: string) => {
+    await deleteSessionFromIndexedDb(id);
+    const list = await listRecentSessions();
+    setRecentSessions(list);
+    setResumeCandidate((prev) => (prev?.id === id ? list[0] ?? null : prev));
+  }, []);
+
+  const clearRecentSessions = useCallback(async () => {
+    await clearAllSessionsFromIndexedDb();
+    setRecentSessions([]);
+    setResumeCandidate(null);
+    notify('Cleared local recent drawings from IndexedDB.', 'info');
+  }, [notify]);
+
   const loadProjectJsonFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
         const project = parseProjectJson(text);
+        pushHistorySnapshot();
         setFairHeader(project.fairHeader);
         setTolerances(project.tolerances);
         setZoneGrid(project.zoneGrid);
         setBalloonStyle(project.balloonStyle);
+        if (project.numbering) setNumbering(project.numbering);
         setBalloons(project.balloons);
-        setSelectedId(project.balloons[0]?.id ?? null);
+        setSelectedIds(project.balloons[0] ? [project.balloons[0].id] : []);
         notify(
           `Imported "${file.name}" (${project.balloons.length} characteristics).`,
           'success'
@@ -310,16 +572,44 @@ export function useProjectStore() {
         notify(err instanceof Error ? err.message : 'Could not parse .balloon.json file.', 'error');
       }
     },
-    [notify]
+    [notify, pushHistorySnapshot]
   );
 
+  // Selection helpers
+  const setSelectedId = useCallback((id: string | null) => {
+    setSelectedIds(id ? [id] : []);
+  }, []);
+
+  const toggleSelectId = useCallback((id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const selectBalloonAndFocusPage = useCallback(
+    (id: string, additive = false) => {
+      if (additive) {
+        toggleSelectId(id);
+      } else {
+        setSelectedIds([id]);
+      }
+      const target = balloonsRef.current.find((b) => b.id === id);
+      if (target && target.page !== currentPage && target.page <= pageCount) {
+        setCurrentPage(target.page);
+      }
+    },
+    [currentPage, pageCount, toggleSelectId]
+  );
+
+  // Balloon mutations (all recorded in Undo/Redo stack)
   const addManualBalloon = useCallback(
     (nx: number, ny: number) => {
+      pushHistorySnapshot();
       const x = clamp01(nx);
       const y = clamp01(ny);
       const id = makeId();
       setBalloons((prev) => {
-        const charNo = nextSequentialCharNo(prev);
+        const charNo = String(nextSequentialBaseNumber(prev));
         const item: BalloonItem = {
           id,
           charNo,
@@ -347,23 +637,22 @@ export function useProjectStore() {
         };
         return [...prev, item];
       });
-      setSelectedId(id);
+      setSelectedIds([id]);
     },
-    [currentPage, tolerances.units, zoneGrid]
+    [currentPage, pushHistorySnapshot, tolerances.units, zoneGrid]
   );
 
   const addCapturedBalloon = useCallback(
     (box: NormalizedRect, rawText: string, source: BalloonSource) => {
+      pushHistorySnapshot();
       const pos = suggestBalloonPositionForBox(box);
       const parsed = parseDimensionCallout(rawText, tolerances);
       const id = makeId();
-
-      // Zone is computed from the capture box center (where the callout actually sits)
       const boxCenterX = box.x + box.w / 2;
       const boxCenterY = box.y + box.h / 2;
 
       setBalloons((prev) => {
-        const charNo = nextSequentialCharNo(prev);
+        const charNo = String(nextSequentialBaseNumber(prev));
         const item: BalloonItem = {
           id,
           charNo,
@@ -392,31 +681,139 @@ export function useProjectStore() {
         };
         return [...prev, item];
       });
-      setSelectedId(id);
+      setSelectedIds([id]);
     },
-    [currentPage, tolerances, zoneGrid]
+    [currentPage, pushHistorySnapshot, tolerances, zoneGrid]
   );
 
-  const moveBalloon = useCallback(
-    (id: string, nx: number, ny: number) => {
-      const x = clamp01(nx);
-      const y = clamp01(ny);
+  const moveBalloonsByDelta = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      if (ids.length === 0 || (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6)) return;
+      pushHistorySnapshot();
+      const idSet = new Set(ids);
       setBalloons((prev) =>
         prev.map((b) => {
-          if (b.id !== id) return b;
-          // If no capture box exists, moving the balloon updates its reference zone
-          const refLocation = b.box
-            ? b.refLocation
-            : computeDrawingZone(x, y, b.page, zoneGrid);
+          if (!idSet.has(b.id)) return b;
+          const x = clamp01(b.x + dx);
+          const y = clamp01(b.y + dy);
+          const refLocation = b.box ? b.refLocation : computeDrawingZone(x, y, b.page, zoneGrid);
           return { ...b, x, y, refLocation };
         })
       );
     },
-    [zoneGrid]
+    [pushHistorySnapshot, zoneGrid]
+  );
+
+  const moveBalloon = useCallback(
+    (id: string, nx: number, ny: number) => {
+      const target = balloonsRef.current.find((b) => b.id === id);
+      if (!target) return;
+      moveBalloonsByDelta([id], clamp01(nx) - target.x, clamp01(ny) - target.y);
+    },
+    [moveBalloonsByDelta]
+  );
+
+  const alignSelectedBalloons = useCallback(
+    (alignment: AlignmentKind) => {
+      const pageSelected = new Set(
+        balloonsRef.current
+          .filter((b) => b.page === currentPage && selectedIds.includes(b.id))
+          .map((b) => b.id)
+      );
+      if (pageSelected.size < 2) return;
+      const updates = computeAlignedPositions(balloonsRef.current, pageSelected, alignment);
+      if (updates.size === 0) return;
+
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => {
+          const pos = updates.get(b.id);
+          if (!pos) return b;
+          const refLocation = b.box
+            ? b.refLocation
+            : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
+          return { ...b, x: pos.x, y: pos.y, refLocation };
+        })
+      );
+    },
+    [currentPage, pushHistorySnapshot, selectedIds, zoneGrid]
+  );
+
+  const distributeSelectedBalloons = useCallback(
+    (axis: DistributionKind) => {
+      const pageSelected = new Set(
+        balloonsRef.current
+          .filter((b) => b.page === currentPage && selectedIds.includes(b.id))
+          .map((b) => b.id)
+      );
+      if (pageSelected.size < 3) return;
+      const updates = computeDistributedPositions(balloonsRef.current, pageSelected, axis);
+      if (updates.size === 0) return;
+
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => {
+          const pos = updates.get(b.id);
+          if (!pos) return b;
+          const refLocation = b.box
+            ? b.refLocation
+            : computeDrawingZone(pos.x, pos.y, b.page, zoneGrid);
+          return { ...b, x: pos.x, y: pos.y, refLocation };
+        })
+      );
+    },
+    [currentPage, pushHistorySnapshot, selectedIds, zoneGrid]
+  );
+
+  const updateBalloonBox = useCallback(
+    (id: string, box: NormalizedRect) => {
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => {
+          if (b.id !== id) return b;
+          const cx = box.x + box.w / 2;
+          const cy = box.y + box.h / 2;
+          return {
+            ...b,
+            box,
+            refLocation: computeDrawingZone(cx, cy, b.page, zoneGrid),
+          };
+        })
+      );
+    },
+    [pushHistorySnapshot, zoneGrid]
+  );
+
+  const applyReReadText = useCallback(
+    (id: string, rawText: string, source: BalloonSource) => {
+      pushHistorySnapshot();
+      const parsed = parseDimensionCallout(rawText, tolerances);
+      setBalloons((prev) =>
+        prev.map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                source,
+                requirement: parsed.requirement,
+                qty: parsed.qty,
+                featureType: parsed.featureType,
+                nominal: parsed.nominal,
+                tolPlus: parsed.tolPlus,
+                tolMinus: parsed.tolMinus,
+                min: parsed.min,
+                max: parsed.max,
+                units: parsed.units,
+              }
+            : b
+        )
+      );
+    },
+    [pushHistorySnapshot, tolerances]
   );
 
   const updateBalloonField = useCallback(
     <K extends keyof BalloonItem>(id: string, field: K, value: BalloonItem[K]) => {
+      pushHistorySnapshot();
       setBalloons((prev) =>
         prev.map((b) => {
           if (b.id !== id) return b;
@@ -434,33 +831,244 @@ export function useProjectStore() {
         })
       );
     },
-    []
+    [pushHistorySnapshot]
   );
 
-  const deleteBalloon = useCallback((id: string) => {
-    setBalloons((prev) => prev.filter((b) => b.id !== id));
-    setSelectedId((prev) => (prev === id ? null : prev));
-  }, []);
+  const deleteBalloons = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      pushHistorySnapshot();
+      const idSet = new Set(ids);
+      setBalloons((prev) => {
+        const remaining = prev.filter((b) => !idSet.has(b.id));
+        return numbering.freezeNumbering
+          ? remaining
+          : renumberPreservingGroups(remaining, numbering.subNumberStyle);
+      });
+      setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
+    },
+    [numbering.freezeNumbering, numbering.subNumberStyle, pushHistorySnapshot]
+  );
+
+  const deleteBalloon = useCallback(
+    (id: string) => {
+      deleteBalloons([id]);
+    },
+    [deleteBalloons]
+  );
 
   const renumberBalloons = useCallback(() => {
-    setBalloons((prev) =>
-      prev.map((b, idx) => ({
-        ...b,
-        charNo: String(idx + 1),
-      }))
-    );
-    notify('Characteristics renumbered 1 through N.', 'info');
-  }, [notify]);
+    pushHistorySnapshot();
+    setBalloons((prev) => renumberPreservingGroups(prev, numbering.subNumberStyle));
+    notify('Characteristics renumbered cleanly.', 'info');
+  }, [notify, numbering.subNumberStyle, pushHistorySnapshot]);
 
-  const selectBalloonAndFocusPage = useCallback(
-    (id: string) => {
-      setSelectedId(id);
-      const target = balloons.find((b) => b.id === id);
-      if (target && target.page !== currentPage && target.page <= pageCount) {
-        setCurrentPage(target.page);
-      }
+  /**
+   * Adds a grouped sub-balloon right after parentId (e.g., 5 -> 5.1 & 5.2, or 5A & 5B).
+   */
+  const addSubBalloon = useCallback(
+    (parentId: string) => {
+      const list = balloonsRef.current;
+      const parentIdx = list.findIndex((b) => b.id === parentId);
+      if (parentIdx === -1) return;
+
+      pushHistorySnapshot();
+      const parent = list[parentIdx];
+      const baseMatch = parent.charNo.match(/^(\d+)/);
+      const baseNum = baseMatch ? parseInt(baseMatch[1], 10) : parentIdx + 1;
+      const groupId = parent.groupId ?? makeId('grp');
+
+      // Find all existing members of this group
+      const existingMembers = list.filter((b) => b.groupId === groupId || b.id === parentId);
+      const lastMemberId = existingMembers[existingMembers.length - 1].id;
+      const insertAt = list.findIndex((b) => b.id === lastMemberId) + 1;
+
+      const newId = makeId();
+      const subItem: BalloonItem = {
+        ...parent,
+        id: newId,
+        groupId,
+        charNo: formatSubCharNo(baseNum, existingMembers.length, numbering.subNumberStyle),
+        x: clamp01(parent.x + 0.025),
+        y: clamp01(parent.y + 0.025),
+        box: parent.box,
+        source: 'manual',
+        requirement: '',
+        results: '',
+        nominal: '',
+        tolPlus: '',
+        tolMinus: '',
+        min: '',
+        max: '',
+        ncrNumber: '',
+        comments: '',
+        measuredValues: ['', '', ''],
+      };
+
+      const nextList = list.map((b) => {
+        if (b.id === parentId && !b.groupId) {
+          return {
+            ...b,
+            groupId,
+            charNo: formatSubCharNo(baseNum, 0, numbering.subNumberStyle),
+          };
+        }
+        return b;
+      });
+      nextList.splice(insertAt, 0, subItem);
+
+      setBalloons(nextList);
+      setSelectedIds([newId]);
+      notify(`Added sub-balloon ${subItem.charNo}.`, 'info');
     },
-    [balloons, currentPage, pageCount]
+    [notify, numbering.subNumberStyle, pushHistorySnapshot]
+  );
+
+  /**
+   * Groups 2+ currently selected balloons under a shared groupId (5.1, 5.2 or 5A, 5B).
+   */
+  const groupSelectedBalloons = useCallback(() => {
+    if (selectedIds.length < 2) return;
+    pushHistorySnapshot();
+    const idSet = new Set(selectedIds);
+    const list = balloonsRef.current;
+    const members = list.filter((b) => idSet.has(b.id));
+    if (members.length < 2) return;
+
+    const first = members[0];
+    const baseMatch = first.charNo.match(/^(\d+)/);
+    const baseNum = baseMatch ? parseInt(baseMatch[1], 10) : 1;
+    const groupId = first.groupId ?? makeId('grp');
+
+    let subIdx = 0;
+    const nextList = list.map((b) => {
+      if (!idSet.has(b.id)) return b;
+      return {
+        ...b,
+        groupId,
+        charNo: formatSubCharNo(baseNum, subIdx++, numbering.subNumberStyle),
+      };
+    });
+
+    setBalloons(nextList);
+    notify(
+      `Grouped ${members.length} balloons under #${baseNum} (${numbering.subNumberStyle}).`,
+      'success'
+    );
+  }, [notify, numbering.subNumberStyle, pushHistorySnapshot, selectedIds]);
+
+  /**
+   * Inserts a new characteristic immediately after afterId.
+   * When Freeze Numbering is ON, creates a sub-number (e.g. 3.1 / 3A) so downstream
+   * FAIR numbers are never scrambled.
+   */
+  const insertBalloonAfter = useCallback(
+    (afterId: string) => {
+      if (numbering.freezeNumbering) {
+        addSubBalloon(afterId);
+        return;
+      }
+
+      const list = balloonsRef.current;
+      const idx = list.findIndex((b) => b.id === afterId);
+      if (idx === -1) return;
+
+      pushHistorySnapshot();
+      const anchor = list[idx];
+      const newId = makeId();
+      const newItem: BalloonItem = {
+        id: newId,
+        charNo: '',
+        page: anchor.page,
+        x: clamp01(anchor.x + 0.025),
+        y: clamp01(anchor.y + 0.025),
+        source: 'manual',
+        refLocation: computeDrawingZone(
+          clamp01(anchor.x + 0.025),
+          clamp01(anchor.y + 0.025),
+          anchor.page,
+          zoneGrid
+        ),
+        designator: '',
+        requirement: '',
+        results: '',
+        tooling: '',
+        ncrNumber: '',
+        comments: '',
+        qty: '1',
+        featureType: 'Linear',
+        nominal: '',
+        tolPlus: '',
+        tolMinus: '',
+        min: '',
+        max: '',
+        units: tolerances.units,
+        inspectionMethod: '',
+        measuredValues: ['', '', ''],
+      };
+      const next = [...list];
+      next.splice(idx + 1, 0, newItem);
+      setBalloons(renumberPreservingGroups(next, numbering.subNumberStyle));
+      setSelectedIds([newId]);
+    },
+    [
+      addSubBalloon,
+      numbering.freezeNumbering,
+      numbering.subNumberStyle,
+      pushHistorySnapshot,
+      tolerances.units,
+      zoneGrid,
+    ]
+  );
+
+  const reorderBalloon = useCallback(
+    (fromId: string, toId: string) => {
+      if (fromId === toId) return;
+      const list = balloonsRef.current;
+      const fromIdx = list.findIndex((b) => b.id === fromId);
+      const toIdx = list.findIndex((b) => b.id === toId);
+      if (fromIdx === -1 || toIdx === -1) return;
+
+      pushHistorySnapshot();
+      const next = [...list];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      setBalloons(
+        numbering.freezeNumbering
+          ? next
+          : renumberPreservingGroups(next, numbering.subNumberStyle)
+      );
+    },
+    [numbering.freezeNumbering, numbering.subNumberStyle, pushHistorySnapshot]
+  );
+
+  const convertBalloonUnitsById = useCallback(
+    (id: string) => {
+      const target = balloonsRef.current.find((b) => b.id === id);
+      if (!target || (target.units !== 'in' && target.units !== 'mm')) return;
+      const nextUnit: 'in' | 'mm' = target.units === 'in' ? 'mm' : 'in';
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => (b.id === id ? convertBalloonItemUnits(b, nextUnit) : b))
+      );
+      notify(`Converted #${target.charNo} to ${nextUnit}.`, 'info');
+    },
+    [notify, pushHistorySnapshot]
+  );
+
+  const convertAllBalloonsUnits = useCallback(
+    (targetUnit: 'in' | 'mm') => {
+      pushHistorySnapshot();
+      setBalloons((prev) => prev.map((b) => convertBalloonItemUnits(b, targetUnit)));
+      setTolerances((prev) => ({
+        ...prev,
+        unitPreference: targetUnit,
+        units: targetUnit,
+        decimal: getDefaultDecimalTableForUnits(targetUnit),
+      }));
+      notify(`Converted all linear characteristics to ${targetUnit.toUpperCase()}.`, 'success');
+    },
+    [notify, pushHistorySnapshot]
   );
 
   const setUnitPreference = useCallback((pref: PrintUnitMode) => {
@@ -507,7 +1115,24 @@ export function useProjectStore() {
     setZoneGrid,
     balloonStyle,
     setBalloonStyle,
+    numbering,
+    setNumbering,
     balloons,
+
+    // Undo / Redo
+    canUndo: historyMeta.canUndo,
+    canRedo: historyMeta.canRedo,
+    undo,
+    redo,
+
+    // IndexedDB Recovery & Recents
+    recentSessions,
+    resumeCandidate,
+    dismissResumeCandidate: () => setResumeCandidate(null),
+    resumeSession,
+    removeRecentSession,
+    clearRecentSessions,
+    lastAutoSavedAt,
 
     // Workspace UI
     tool,
@@ -523,7 +1148,10 @@ export function useProjectStore() {
     theme,
     toggleTheme,
     selectedId,
+    selectedIds,
     setSelectedId,
+    setSelectedIds,
+    toggleSelectId,
     selectBalloonAndFocusPage,
     isOcrRunning,
     setIsOcrRunning,
@@ -540,8 +1168,20 @@ export function useProjectStore() {
     addManualBalloon,
     addCapturedBalloon,
     moveBalloon,
+    moveBalloonsByDelta,
+    alignSelectedBalloons,
+    distributeSelectedBalloons,
+    updateBalloonBox,
+    applyReReadText,
     updateBalloonField,
     deleteBalloon,
+    deleteBalloons,
     renumberBalloons,
+    addSubBalloon,
+    groupSelectedBalloons,
+    insertBalloonAfter,
+    reorderBalloon,
+    convertBalloonUnitsById,
+    convertAllBalloonsUnits,
   };
 }

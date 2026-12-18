@@ -3,10 +3,6 @@ import type { NormalizedRect, OcrRotation } from '../types';
 
 let workerPromise: Promise<Worker> | null = null;
 
-/**
- * Lazily initializes a single reusable Tesseract.js Web Worker on-demand.
- * Never invoked when PDF vector text extraction succeeds.
- */
 async function getOcrWorker(): Promise<Worker> {
   if (!workerPromise) {
     workerPromise = (async () => {
@@ -22,10 +18,6 @@ async function getOcrWorker(): Promise<Worker> {
   return workerPromise;
 }
 
-/**
- * Computes an Otsu binarization threshold on grayscale luminance histogram
- * so faint scanned blueprints become crisp high-contrast black-on-white.
- */
 function computeOtsuThreshold(gray: Uint8ClampedArray): number {
   const hist = new Uint32Array(256);
   for (let i = 0; i < gray.length; i++) {
@@ -57,15 +49,10 @@ function computeOtsuThreshold(gray: Uint8ClampedArray): number {
   return threshold;
 }
 
-/**
- * Crops a normalized region from the rendered drawing canvas, applies 2.5x
- * upscaling, optional 0°/90°/270° rotation, white margin padding, and Otsu
- * binarization to maximize Tesseract accuracy on technical callouts.
- */
 function prepareOcrCanvas(
   sourceCanvas: HTMLCanvasElement,
   box: NormalizedRect,
-  rotation: OcrRotation
+  rotation: 0 | 90 | 270
 ): HTMLCanvasElement {
   const sx = Math.max(0, Math.floor(box.x * sourceCanvas.width));
   const sy = Math.max(0, Math.floor(box.y * sourceCanvas.height));
@@ -112,7 +99,6 @@ function prepareOcrCanvas(
   );
   ctx.restore();
 
-  // Grayscale + Otsu contrast binarization
   const imageData = ctx.getImageData(0, 0, outW, outH);
   const data = imageData.data;
   const gray = new Uint8ClampedArray(outW * outH);
@@ -135,15 +121,16 @@ function prepareOcrCanvas(
 export interface OcrResult {
   text: string;
   confidence: number;
+  usedRotation: 0 | 90 | 270;
 }
 
-export async function recognizeCanvasRegion(
+async function runSingleOcrPass(
+  worker: Worker,
   sourceCanvas: HTMLCanvasElement,
   box: NormalizedRect,
-  rotation: OcrRotation
+  rotation: 0 | 90 | 270
 ): Promise<OcrResult> {
   const prepared = prepareOcrCanvas(sourceCanvas, box, rotation);
-  const worker = await getOcrWorker();
   const { data } = await worker.recognize(prepared);
   const cleaned = (data.text || '')
     .split('\n')
@@ -155,7 +142,42 @@ export async function recognizeCanvasRegion(
   return {
     text: cleaned,
     confidence: data.confidence ?? 0,
+    usedRotation: rotation,
   };
+}
+
+/**
+ * Recognizes text inside a normalized box on the rendered drawing canvas.
+ * In 'auto' mode, tall narrow boxes (h > w * 1.4) automatically evaluate both
+ * 270° (standard ASME upward-reading vertical text) and 90°, keeping the
+ * higher-confidence result.
+ */
+export async function recognizeCanvasRegion(
+  sourceCanvas: HTMLCanvasElement,
+  box: NormalizedRect,
+  rotation: OcrRotation
+): Promise<OcrResult> {
+  const worker = await getOcrWorker();
+
+  if (rotation !== 'auto') {
+    return runSingleOcrPass(worker, sourceCanvas, box, rotation);
+  }
+
+  const pixelW = Math.max(1, box.w * sourceCanvas.width);
+  const pixelH = Math.max(1, box.h * sourceCanvas.height);
+
+  if (pixelH > pixelW * 1.4) {
+    // Tall vertical dimension: compare ASME standard 270° vs 90°
+    const res270 = await runSingleOcrPass(worker, sourceCanvas, box, 270);
+    const res90 = await runSingleOcrPass(worker, sourceCanvas, box, 90);
+
+    // Prefer non-empty text; break ties by confidence (with slight preference for ASME 270°)
+    if (res270.text && !res90.text) return res270;
+    if (res90.text && !res270.text) return res90;
+    return res90.confidence > res270.confidence + 3 ? res90 : res270;
+  }
+
+  return runSingleOcrPass(worker, sourceCanvas, box, 0);
 }
 
 export async function terminateOcrWorker(): Promise<void> {

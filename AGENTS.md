@@ -36,16 +36,16 @@ This document tracks architecture invariants, completed milestones, known browse
 - [x] Fixed PDF.js v6 browser compatibility (`pdfjs-dist/legacy/build/pdf.mjs` + legacy worker) and React 19 StrictMode per-canvas render cancellation queue.
 - [x] Vitest unit & integration test suite passing (`npm test`).
 
-### Phase 2 — Power Drafting UX, Grouping, ISO 2768 & Resilience — NEXT UP
-Start Phase 2 immediately once the current Phase 1 snapshot is synced to the user's GitHub repository:
-1. **CAD-Grade Viewport Navigation:** `Ctrl/Cmd + Wheel` zoom centered on cursor, Middle-click drag & `Spacebar + Left-drag` pan, Fit-to-Width / Fit-to-Page / 100% buttons.
-2. **Multi-Select, Alignment & Editing Ergonomics:** Shift+Click / marquee select, multi-balloon drag, Align (Left/Right/Top/Bottom) & Distribute (H/V), capture box corner resize handles + **Re-read OCR/Text** button, 50+ step **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`), keyboard shortcuts (`V`, `B`, `C`, `Delete`, Arrow nudge, `Escape`).
-3. **Sub-Balloon Grouping & Numbering:** Decimal (`5.1`, `5.2`) and alpha (`5A`, `5B`) grouped balloons, **Freeze Numbering / Insert Between**, drag-and-drop row reorder.
-4. **Smart OCR Auto-Orientation & Parser Upgrades:** `"Auto"` OCR orientation for tall narrow vertical boxes (`h > w * 1.4`, comparing `270°` vs `90°` confidence), **ISO 2768-1 (`f/m/c/v`) & ISO 2768-2 (`H/K/L`)** lookup module (`src/utils/iso2768.ts`) + unit tests, one-click Inch ↔ mm conversion (`× 25.4`), and GD&T Feature Control Frame builder.
-5. **IndexedDB Auto-Save & Crash Recovery:** Debounced (~1s) IndexedDB persistence of project JSON + `originalPdfBytes`, `"Resume previous session?"` banner, and local Recent Drawings manager.
-6. **Expanded Balloon & Zone Styling:** Shapes (`circle`, `hexagon`, `square`, `flag`), fill opacity, leader styles (`none`, `line`, `arrow`), and border margin calibration on canvas + vector PDF export.
+### Phase 2 — Power Drafting UX, Grouping, ISO 2768 & Resilience — COMPLETE
+- [x] **CAD-Grade Viewport Navigation:** `Ctrl/Cmd + Wheel` zoom centered on cursor, Middle-click drag & `Spacebar + Left-drag` pan, plus `Fit Width` / `Fit Page` / `100%` buttons via `DrawingCanvasHandle`.
+- [x] **Multi-Select, Alignment & Editing Ergonomics:** Shift+Click & marquee box multi-select, multi-balloon drag, floating contextual toolbar (Align Left/Right/Top/Bottom, Distribute H/V, Group, Re-read Text/OCR, Add Sub), 4 capture box corner resize handles, 80-step **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`), and global shortcuts (`V`, `B`, `C`, `Delete`/`Backspace`, Arrow / `Shift+Arrow` nudge, `Escape`).
+- [x] **Sub-Balloon Grouping & Numbering:** Grouped sub-balloons in decimal (`5.1`, `5.2`) or alpha (`5A`, `5B`) styles (`renumberPreservingGroups`), **Freeze Numbering / Insert Between**, and drag-and-drop row reordering in `InspectionTable`.
+- [x] **Smart OCR Auto-Orientation & Parser Upgrades:** `'auto'` OCR mode comparing `270°` vs `90°` confidence on tall vertical capture boxes (`h > w * 1.4`), complete **ISO 2768-1 (`f/m/c/v`) & ISO 2768-2 (`H/K/L`)** lookup tables (`src/utils/iso2768.ts`) integrated into `dimensionParser.ts`, one-click row & whole-drawing Inch ↔ mm conversion (`× 25.4`), and an inline GD&T Feature Control Frame (FCF) Builder.
+- [x] **IndexedDB Auto-Save & Crash Recovery:** Debounced (~1s) IndexedDB persistence (`src/state/persistence.ts`) storing project JSON + `originalPdfBytes`, `"Resume previous session?"` banner, and a local Recent Drawings manager on the empty state.
+- [x] **Expanded Balloon & Zone Styling:** Vector shapes (`circle`, `hexagon`, `square`, `flag`), fill opacity, font scale, leader styles (`none`, `line`, `arrow`), and ASME/ISO zone border margin calibration rendered identically on the SVG overlay and `pdf-lib` rotation-compensated PDF exports.
+- [x] Comprehensive Vitest unit tests covering ISO 2768-1/2 brackets, unit conversion, FCF formatting, alignment/distribution, polygon shapes, arrowheads, rotated non-circular PDF exports, and grouped renumbering.
 
-### Phase 3 — Full AS9102 Rev C FAIR Package, Templates & Local Automation — PLANNED
+### Phase 3 — Full AS9102 Rev C FAIR Package, Templates & Local Automation — NEXT UP
 - 3-tab AS9102 FAIR workbook (Forms 1, 2, 3) with synced headers.
 - Custom inspection templates (`N=1, 3, 5, 10` measured columns + Excel conditional pass/fail formatting).
 - Visual revision diff overlay (`mix-blend-mode: multiply`, Added/Modified/Deleted delta tags).
@@ -59,14 +59,14 @@ Start Phase 2 immediately once the current Phase 1 snapshot is synced to the use
 1. **Always use PDF.js `legacy` build (`pdfjs-dist/legacy/build/pdf.mjs` + `pdfjs-dist/legacy/build/pdf.worker.min.mjs?url`):**
    - `pdfjs-dist@6.5+` default build calls TC39 ES2026 `Map.prototype.getOrInsertComputed` unpolyfilled, which breaks PDF loading in browsers without native ES2026 support. The `legacy` build bundles Mozilla's official polyfills and works universally.
 2. **Never detach `originalPdfBytes`:**
-   - Always pass `originalPdfBytes.slice()` to `pdfjsLib.getDocument({ data })` and `PDFDocument.load(...)`.
+   - Always pass `originalPdfBytes.slice()` to `pdfjsLib.getDocument({ data })`, `PDFDocument.load(...)`, and IndexedDB `store.put(...)`.
 3. **Serialize per-canvas `page.render()` with `renderTask.cancel()`:**
    - React 19 `<StrictMode>` runs `useEffect` twice on mount. `pdfEngine.ts` uses `activeCanvasRenders` (`WeakMap<HTMLCanvasElement, ActiveCanvasRender>`) to cancel and await any prior `RenderTask` before calling `page.render({ canvas, viewport, background: '#FFFFFF', transform })`. Never pass both `canvas` and `canvasContext` in `pdfjs-dist` v6.
 4. **DPR clamping for D/E-size engineering prints:**
    - `renderPdfPageToCanvas` clamps `effectiveDpr` so `maxSide <= 8192` and `area <= 32_000_000`.
 5. **Normalized `0..1` visual top-left coordinates & 4-angle PDF rotation math:**
    - All balloons and capture boxes live in normalized `0..1` visual top-left space (`src/utils/coordinateMath.ts`).
-   - Vector PDF export (`src/utils/exportPdf.ts`) compensates both point coordinates AND text rotation/centering for `0°`, `90°`, `180°`, and `270°` `/Rotate` pages.
+   - Vector PDF export (`src/utils/exportPdf.ts`) compensates both point coordinates, polygon shapes, arrowheads, AND text rotation/centering for `0°`, `90°`, `180°`, and `270°` `/Rotate` pages.
 6. **Relative GitHub Pages paths:**
    - Keep `base: './'` in `vite.config.ts` and `?url` worker imports so `dist/index.html` emits `./assets/...` paths with zero 404s under `/<repo>/` subpaths.
 
@@ -74,14 +74,15 @@ Start Phase 2 immediately once the current Phase 1 snapshot is synced to the use
 
 ## 5. Key File Map
 
-- `src/types.ts` — Core schemas (`BalloonItem`, `FairHeader`, `ToleranceDefaults`, `ZoneGridConfig`, `BalloonStyle`, `ProjectFileV1`).
-- `src/state/useProjectStore.ts` — Central workspace state, print unit auto-detection, live Min/Max recalc, theme/layout persistence.
-- `src/state/persistence.ts` — `.balloon.json` serialization/validation (Phase 2 will add IndexedDB auto-save here).
-- `src/utils/coordinateMath.ts` — Normalized transforms, `0°/90°/180°/270°` PDF math, perimeter leader segment, drawing zone lookup.
-- `src/utils/dimensionParser.ts` — Callout regex/grammar parser, title-block decimal lookup, unit auto-detection, live Min/Max math.
+- `src/types.ts` — Core schemas (`BalloonItem`, `FairHeader`, `ToleranceDefaults`, `ZoneGridConfig`, `BalloonStyle`, `NumberingConfig`, `StoredSessionRecord`, `ProjectFileV1`).
+- `src/state/useProjectStore.ts` — Central workspace state, 80-step Undo/Redo history, multi-select/alignment/grouping, print unit auto-detection, live Min/Max recalc, IndexedDB auto-save, theme/layout persistence.
+- `src/state/persistence.ts` — `.balloon.json` serialization/validation and local IndexedDB crash-recovery / recent sessions database.
+- `src/utils/iso2768.ts` — Complete ISO 2768-1 (`f/m/c/v` linear, broken edges, angular) and ISO 2768-2 (`H/K/L` flatness/straightness, perpendicularity, symmetry, circular runout) lookup tables.
+- `src/utils/coordinateMath.ts` — Normalized transforms, `0°/90°/180°/270°` PDF math, perimeter leader segment, arrowhead wings, polygon shape vertices, alignment/distribution math, drawing zone lookup.
+- `src/utils/dimensionParser.ts` — Callout regex/grammar parser, ASME decimal & ISO 2768 lookup, unit auto-detection, Inch ↔ mm conversion (`× 25.4`), GD&T FCF formatter, live Min/Max math.
 - `src/utils/pdfEngine.ts` — Legacy PDF.js worker loader, image-to-PDF wrapper, serialized DPR-clamped canvas renderer, vector text box extractor, local 2-sheet sample print generator.
-- `src/utils/ocrEngine.ts` — Lazy `tesseract.js` Web Worker with `2.5x` upscale, `0°/90°/270°` rotation, and Otsu binarization.
-- `src/utils/exportPdf.ts` — `pdf-lib` rotation-aware vector stamping (rings, upright centered numerals, perimeter leaders, optional boxes).
+- `src/utils/ocrEngine.ts` — Lazy `tesseract.js` Web Worker with `2.5x` upscale, `'auto'` vertical confidence selection (`270°` vs `90°`), `0°/90°/270°` rotation, and Otsu binarization.
+- `src/utils/exportPdf.ts` — `pdf-lib` rotation-aware vector stamping (`circle`, `hexagon`, `square`, `flag`, arrowheads, fill opacity, upright centered numerals, optional boxes).
 - `src/utils/exportExcel.ts` — `exceljs` AS9102 Rev C Form 3, Shop Floor Inspection Sheet, and CSV exporters.
 - `src/components/Toolbar.tsx`, `DrawingCanvas.tsx`, `InspectionTable.tsx`, `SettingsModal.tsx` — Main workbench UI.
 

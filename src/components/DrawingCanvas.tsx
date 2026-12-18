@@ -1,19 +1,50 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileUp, Layers, Loader2, ShieldCheck } from 'lucide-react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
+  Clock,
+  FileUp,
+  GitBranchPlus,
+  Group,
+  Layers,
+  Loader2,
+  RotateCcw,
+  ScanSearch,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
+  AlignmentKind,
   BalloonItem,
   BalloonSource,
   BalloonStyle,
+  DistributionKind,
   NormalizedPoint,
   NormalizedRect,
   OcrRotation,
+  RecentSessionSummary,
   ToolMode,
   ZoneGridConfig,
 } from '../types';
 import {
   clamp01,
+  computeArrowheadWings,
   computeDrawingZone,
   computeLeaderSegment,
+  getBalloonShapeVertices,
   normalizeRect,
 } from '../utils/coordinateMath';
 import { recognizeCanvasRegion } from '../utils/ocrEngine';
@@ -24,540 +55,1237 @@ import {
   type RenderedPageMetrics,
 } from '../utils/pdfEngine';
 
+export interface DrawingCanvasHandle {
+  fitWidth: () => void;
+  fitPage: () => void;
+  reReadSelectedBalloon: () => Promise<void>;
+}
+
 interface DrawingCanvasProps {
   pdfDoc: PdfDocumentProxy | null;
   currentPage: number;
   zoom: number;
+  onChangeZoom: (zoom: number) => void;
   tool: ToolMode;
   ocrRotation: OcrRotation;
   balloons: BalloonItem[];
   balloonStyle: BalloonStyle;
   zoneGrid: ZoneGridConfig;
-  selectedId: string | null;
+  selectedIds: string[];
   isLoadingDoc: boolean;
   isOcrRunning: boolean;
+  recentSessions: RecentSessionSummary[];
+  resumeCandidate: RecentSessionSummary | null;
+  onResumeSession: (id: string) => void;
+  onDismissResume: () => void;
+  onRemoveRecentSession: (id: string) => void;
+  onClearRecentSessions: () => void;
   onSetOcrRunning: (running: boolean) => void;
-  onSelectBalloon: (id: string | null) => void;
+  onSelectSingle: (id: string | null) => void;
+  onToggleSelect: (id: string) => void;
+  onSetSelection: (ids: string[]) => void;
   onAddManualBalloon: (nx: number, ny: number) => void;
   onAddCapturedBalloon: (box: NormalizedRect, text: string, source: BalloonSource) => void;
-  onMoveBalloon: (id: string, nx: number, ny: number) => void;
+  onMoveBalloonsByDelta: (ids: string[], dx: number, dy: number) => void;
+  onAlignSelected: (alignment: AlignmentKind) => void;
+  onDistributeSelected: (axis: DistributionKind) => void;
+  onGroupSelected: () => void;
+  onAddSubBalloon: (parentId: string) => void;
+  onUpdateBalloonBox: (id: string, box: NormalizedRect) => void;
+  onApplyReReadText: (id: string, text: string, source: BalloonSource) => void;
   onOpenFile: (file: File) => void;
   onLoadSample: () => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
-export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
-  pdfDoc,
-  currentPage,
-  zoom,
-  tool,
-  ocrRotation,
-  balloons,
-  balloonStyle,
-  zoneGrid,
-  selectedId,
-  isLoadingDoc,
-  isOcrRunning,
-  onSetOcrRunning,
-  onSelectBalloon,
-  onAddManualBalloon,
-  onAddCapturedBalloon,
-  onMoveBalloon,
-  onOpenFile,
-  onLoadSample,
-  onNotify,
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
 
-  const [metrics, setMetrics] = useState<RenderedPageMetrics | null>(null);
-  const [isRendering, setIsRendering] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
 
-  // Live rubber-band box capture state
-  const [draftBoxStart, setDraftBoxStart] = useState<NormalizedPoint | null>(null);
-  const [draftBoxEnd, setDraftBoxEnd] = useState<NormalizedPoint | null>(null);
+function formatRelativeTime(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
 
-  // Live balloon drag state
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragPos, setDragPos] = useState<NormalizedPoint | null>(null);
+export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>(
+  (
+    {
+      pdfDoc,
+      currentPage,
+      zoom,
+      onChangeZoom,
+      tool,
+      ocrRotation,
+      balloons,
+      balloonStyle,
+      zoneGrid,
+      selectedIds,
+      isLoadingDoc,
+      isOcrRunning,
+      recentSessions,
+      resumeCandidate,
+      onResumeSession,
+      onDismissResume,
+      onRemoveRecentSession,
+      onClearRecentSessions,
+      onSetOcrRunning,
+      onSelectSingle,
+      onToggleSelect,
+      onSetSelection,
+      onAddManualBalloon,
+      onAddCapturedBalloon,
+      onMoveBalloonsByDelta,
+      onAlignSelected,
+      onDistributeSelected,
+      onGroupSelected,
+      onAddSubBalloon,
+      onUpdateBalloonBox,
+      onApplyReReadText,
+      onOpenFile,
+      onLoadSample,
+      onNotify,
+    },
+    ref
+  ) => {
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const stageRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Live cursor zone readout
-  const [cursorZone, setCursorZone] = useState<string>('');
+    const [metrics, setMetrics] = useState<RenderedPageMetrics | null>(null);
+    const [isRendering, setIsRendering] = useState(false);
+    const [isDragOver, setIsDragOver] = useState(false);
 
-  // Render active PDF page whenever pdfDoc, currentPage, or zoom changes
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!pdfDoc || !canvas) {
-      setMetrics(null);
-      return;
-    }
+    // Spacebar panning & middle-click panning
+    const [isSpaceDown, setIsSpaceDown] = useState(false);
+    const panStateRef = useRef<{
+      startX: number;
+      startY: number;
+      scrollLeft: number;
+      scrollTop: number;
+    } | null>(null);
+    const [isPanning, setIsPanning] = useState(false);
 
-    const token: { cancelled: boolean; cancel?: () => void } = { cancelled: false };
-    setIsRendering(true);
+    // Pending cursor-centered zoom scroll adjustment
+    const pendingZoomAnchorRef = useRef<{
+      normX: number;
+      normY: number;
+      viewportOffsetX: number;
+      viewportOffsetY: number;
+    } | null>(null);
 
-    renderPdfPageToCanvas(pdfDoc, currentPage, zoom, canvas, token)
-      .then((rendered) => {
-        if (!token.cancelled && rendered) {
-          setMetrics(rendered);
+    // Live rubber-band box capture OR select marquee state
+    const [draftBoxStart, setDraftBoxStart] = useState<NormalizedPoint | null>(null);
+    const [draftBoxEnd, setDraftBoxEnd] = useState<NormalizedPoint | null>(null);
+    const [marqueeStart, setMarqueeStart] = useState<NormalizedPoint | null>(null);
+    const [marqueeEnd, setMarqueeEnd] = useState<NormalizedPoint | null>(null);
+
+    // Live multi-balloon drag state
+    const [dragBalloonIds, setDragBalloonIds] = useState<string[] | null>(null);
+    const dragOriginRef = useRef<NormalizedPoint | null>(null);
+    const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+
+    // Live capture box corner resize state
+    const [resizeState, setResizeState] = useState<{
+      balloonId: string;
+      corner: ResizeCorner;
+      origBox: NormalizedRect;
+      liveBox: NormalizedRect;
+    } | null>(null);
+
+    // Live cursor zone readout
+    const [cursorZone, setCursorZone] = useState<string>('');
+
+    const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+    const pageBalloons = useMemo(
+      () => balloons.filter((b) => b.page === currentPage),
+      [balloons, currentPage]
+    );
+    const selectedOnPage = useMemo(
+      () => pageBalloons.filter((b) => selectedIdSet.has(b.id)),
+      [pageBalloons, selectedIdSet]
+    );
+
+    // Track Spacebar for CAD-style pan + Escape to cancel in-flight drags
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.code === 'Space' && !isTypingTarget(e.target)) {
+          e.preventDefault();
+          setIsSpaceDown(true);
+        } else if (e.key === 'Escape') {
+          setDraftBoxStart(null);
+          setDraftBoxEnd(null);
+          setMarqueeStart(null);
+          setMarqueeEnd(null);
+          setDragBalloonIds(null);
+          setResizeState(null);
         }
-      })
-      .catch((err) => {
-        if (!token.cancelled) {
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.code === 'Space') {
+          setIsSpaceDown(false);
+        }
+      };
+      const onBlur = () => setIsSpaceDown(false);
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onBlur);
+      };
+    }, []);
+
+    // Render active PDF page whenever pdfDoc, currentPage, or zoom changes
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!pdfDoc || !canvas) {
+        setMetrics(null);
+        return;
+      }
+
+      const token: { cancelled: boolean; cancel?: () => void } = { cancelled: false };
+      setIsRendering(true);
+
+      renderPdfPageToCanvas(pdfDoc, currentPage, zoom, canvas, token)
+        .then((rendered) => {
+          if (!token.cancelled && rendered) {
+            setMetrics(rendered);
+          }
+        })
+        .catch((err) => {
+          if (!token.cancelled) {
+            onNotify(
+              err instanceof Error ? err.message : 'Failed to render PDF sheet.',
+              'error'
+            );
+          }
+        })
+        .finally(() => {
+          if (!token.cancelled) setIsRendering(false);
+        });
+
+      return () => {
+        token.cancelled = true;
+        token.cancel?.();
+      };
+    }, [pdfDoc, currentPage, zoom, onNotify]);
+
+    // Apply cursor-centered scroll offset right after zoom metrics settle
+    useEffect(() => {
+      const anchor = pendingZoomAnchorRef.current;
+      const scroller = scrollContainerRef.current;
+      const stage = stageRef.current;
+      if (!anchor || !scroller || !stage || !metrics) return;
+
+      pendingZoomAnchorRef.current = null;
+      requestAnimationFrame(() => {
+        const scrollerRect = scroller.getBoundingClientRect();
+        const stageRect = stage.getBoundingClientRect();
+        const stageLeftInContent = stageRect.left - scrollerRect.left + scroller.scrollLeft;
+        const stageTopInContent = stageRect.top - scrollerRect.top + scroller.scrollTop;
+
+        const targetX = stageLeftInContent + anchor.normX * metrics.cssWidth;
+        const targetY = stageTopInContent + anchor.normY * metrics.cssHeight;
+
+        scroller.scrollLeft = Math.max(0, targetX - anchor.viewportOffsetX);
+        scroller.scrollTop = Math.max(0, targetY - anchor.viewportOffsetY);
+      });
+    }, [metrics]);
+
+    // Smooth Ctrl/Cmd + Wheel zoom centered on cursor
+    useEffect(() => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+
+      const handleWheel = (e: WheelEvent) => {
+        if (!(e.ctrlKey || e.metaKey) || !pdfDoc || !metrics) return;
+        e.preventDefault();
+
+        const stage = stageRef.current;
+        if (stage) {
+          const stageRect = stage.getBoundingClientRect();
+          const scrollerRect = scroller.getBoundingClientRect();
+          const normX = clamp01((e.clientX - stageRect.left) / Math.max(1, stageRect.width));
+          const normY = clamp01((e.clientY - stageRect.top) / Math.max(1, stageRect.height));
+          pendingZoomAnchorRef.current = {
+            normX,
+            normY,
+            viewportOffsetX: e.clientX - scrollerRect.left,
+            viewportOffsetY: e.clientY - scrollerRect.top,
+          };
+        }
+
+        const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+        const nextZoom = Math.max(0.25, Math.min(4.0, +(zoom * factor).toFixed(3)));
+        onChangeZoom(nextZoom);
+      };
+
+      scroller.addEventListener('wheel', handleWheel, { passive: false });
+      return () => scroller.removeEventListener('wheel', handleWheel);
+    }, [metrics, onChangeZoom, pdfDoc, zoom]);
+
+    const extractHybridBoxText = useCallback(
+      async (box: NormalizedRect): Promise<{ text: string; source: BalloonSource }> => {
+        if (pdfDoc) {
+          try {
+            const vectorText = await extractVectorTextInBox(pdfDoc, currentPage, box);
+            if (vectorText) {
+              return { text: vectorText, source: 'pdf-text' };
+            }
+          } catch (err) {
+            onNotify(
+              err instanceof Error ? err.message : 'Vector text read failed; trying local OCR.',
+              'warning'
+            );
+          }
+        }
+
+        const canvas = canvasRef.current;
+        if (!canvas) {
+          return { text: '', source: 'manual' };
+        }
+
+        onSetOcrRunning(true);
+        try {
+          const ocr = await recognizeCanvasRegion(canvas, box, ocrRotation);
+          if (!ocr.text) {
+            onNotify(
+              `Local OCR (${ocr.usedRotation}°) found no text — resize capture box or edit directly in table.`,
+              'warning'
+            );
+          }
+          return { text: ocr.text, source: 'ocr' };
+        } catch (err) {
           onNotify(
-            err instanceof Error ? err.message : 'Failed to render PDF sheet.',
+            err instanceof Error
+              ? `Local OCR failed: ${err.message}`
+              : 'Local OCR failed on selected region.',
             'error'
           );
+          return { text: '', source: 'manual' };
+        } finally {
+          onSetOcrRunning(false);
         }
-      })
-      .finally(() => {
-        if (!token.cancelled) setIsRendering(false);
-      });
+      },
+      [currentPage, ocrRotation, onNotify, onSetOcrRunning, pdfDoc]
+    );
 
-    return () => {
-      token.cancelled = true;
-      token.cancel?.();
+    const reReadSelectedBalloon = useCallback(async () => {
+      if (selectedOnPage.length !== 1) return;
+      const target = selectedOnPage[0];
+      if (!target.box) {
+        onNotify('Selected balloon has no capture box to re-read.', 'warning');
+        return;
+      }
+      const { text, source } = await extractHybridBoxText(target.box);
+      onApplyReReadText(target.id, text, source);
+      if (text) {
+        onNotify(`Re-read #${target.charNo} via ${source === 'ocr' ? 'local OCR' : 'PDF vector text'}.`, 'success');
+      }
+    }, [extractHybridBoxText, onApplyReReadText, onNotify, selectedOnPage]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        fitWidth: () => {
+          const scroller = scrollContainerRef.current;
+          if (!scroller || !metrics) return;
+          const availW = Math.max(200, scroller.clientWidth - 48);
+          const next = Math.max(0.25, Math.min(4.0, +(availW / metrics.pdfWidth).toFixed(3)));
+          onChangeZoom(next);
+        },
+        fitPage: () => {
+          const scroller = scrollContainerRef.current;
+          if (!scroller || !metrics) return;
+          const availW = Math.max(200, scroller.clientWidth - 48);
+          const availH = Math.max(200, scroller.clientHeight - 48);
+          const next = Math.max(
+            0.25,
+            Math.min(4.0, +Math.min(availW / metrics.pdfWidth, availH / metrics.pdfHeight).toFixed(3))
+          );
+          onChangeZoom(next);
+        },
+        reReadSelectedBalloon,
+      }),
+      [metrics, onChangeZoom, reReadSelectedBalloon]
+    );
+
+    const clientToNormalized = useCallback(
+      (clientX: number, clientY: number): NormalizedPoint | null => {
+        const stage = stageRef.current;
+        if (!stage) return null;
+        const rect = stage.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        return {
+          x: clamp01((clientX - rect.left) / rect.width),
+          y: clamp01((clientY - rect.top) / rect.height),
+        };
+      },
+      []
+    );
+
+    // Viewport panning via Middle-click or Space + Left-click
+    const handleContainerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+      if (e.button === 1 || (e.button === 0 && isSpaceDown)) {
+        e.preventDefault();
+        panStateRef.current = {
+          startX: e.clientX,
+          startY: e.clientY,
+          scrollLeft: scroller.scrollLeft,
+          scrollTop: scroller.scrollTop,
+        };
+        setIsPanning(true);
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
     };
-  }, [pdfDoc, currentPage, zoom, onNotify]);
 
-  const pageBalloons = useMemo(
-    () => balloons.filter((b) => b.page === currentPage),
-    [balloons, currentPage]
-  );
+    const handleContainerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const pan = panStateRef.current;
+      const scroller = scrollContainerRef.current;
+      if (!pan || !scroller) return;
+      scroller.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
+      scroller.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
+    };
 
-  const clientToNormalized = useCallback(
-    (clientX: number, clientY: number): NormalizedPoint | null => {
-      const stage = stageRef.current;
-      if (!stage) return null;
-      const rect = stage.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      return {
-        x: clamp01((clientX - rect.left) / rect.width),
-        y: clamp01((clientY - rect.top) / rect.height),
-      };
-    },
-    []
-  );
+    const handleContainerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (panStateRef.current) {
+        panStateRef.current = null;
+        setIsPanning(false);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+      }
+    };
 
-  const handleStagePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0 || !metrics) return;
-    const pt = clientToNormalized(e.clientX, e.clientY);
-    if (!pt) return;
+    const handleStagePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+      if (e.button !== 0 || isSpaceDown || !metrics) return;
+      const pt = clientToNormalized(e.clientX, e.clientY);
+      if (!pt) return;
 
-    if (tool === 'balloon') {
-      onAddManualBalloon(pt.x, pt.y);
-      return;
-    }
+      if (tool === 'balloon') {
+        onAddManualBalloon(pt.x, pt.y);
+        return;
+      }
 
-    if (tool === 'box') {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setDraftBoxStart(pt);
-      setDraftBoxEnd(pt);
-      return;
-    }
+      if (tool === 'box') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDraftBoxStart(pt);
+        setDraftBoxEnd(pt);
+        return;
+      }
 
-    if (tool === 'select') {
-      onSelectBalloon(null);
-    }
-  };
+      if (tool === 'select') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setMarqueeStart(pt);
+        setMarqueeEnd(pt);
+        if (!e.shiftKey) {
+          onSelectSingle(null);
+        }
+      }
+    };
 
-  const handleBalloonPointerDown = (
-    e: React.PointerEvent<SVGGElement>,
-    balloon: BalloonItem
-  ) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    onSelectBalloon(balloon.id);
+    const handleBalloonPointerDown = (
+      e: React.PointerEvent<SVGGElement>,
+      balloon: BalloonItem
+    ) => {
+      if (e.button !== 0 || isSpaceDown) return;
+      e.stopPropagation();
 
-    if (tool === 'select') {
+      if (e.shiftKey) {
+        onToggleSelect(balloon.id);
+        return;
+      }
+
+      const alreadySelected = selectedIdSet.has(balloon.id);
+      const idsToDrag = alreadySelected ? selectedIds : [balloon.id];
+      if (!alreadySelected) {
+        onSelectSingle(balloon.id);
+      }
+
+      if (tool === 'select') {
+        const pt = clientToNormalized(e.clientX, e.clientY);
+        if (!pt) return;
+        const svg = e.currentTarget.ownerSVGElement;
+        if (svg) svg.setPointerCapture(e.pointerId);
+        dragOriginRef.current = pt;
+        setDragBalloonIds(idsToDrag);
+        setDragDelta({ dx: 0, dy: 0 });
+      }
+    };
+
+    const handleCornerResizeDown = (
+      e: React.PointerEvent<SVGRectElement>,
+      balloon: BalloonItem,
+      corner: ResizeCorner
+    ) => {
+      if (e.button !== 0 || isSpaceDown || !balloon.box) return;
+      e.stopPropagation();
       const svg = e.currentTarget.ownerSVGElement;
       if (svg) svg.setPointerCapture(e.pointerId);
-      setDraggingId(balloon.id);
-      setDragPos({ x: balloon.x, y: balloon.y });
-    }
-  };
+      setResizeState({
+        balloonId: balloon.id,
+        corner,
+        origBox: balloon.box,
+        liveBox: balloon.box,
+      });
+    };
 
-  const handleStagePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const pt = clientToNormalized(e.clientX, e.clientY);
-    if (!pt) return;
+    const handleStagePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+      if (isPanning) return;
+      const pt = clientToNormalized(e.clientX, e.clientY);
+      if (!pt) return;
 
-    setCursorZone(computeDrawingZone(pt.x, pt.y, currentPage, zoneGrid));
+      setCursorZone(computeDrawingZone(pt.x, pt.y, currentPage, zoneGrid));
 
-    if (draggingId) {
-      setDragPos(pt);
-      return;
-    }
+      if (resizeState) {
+        const { origBox, corner } = resizeState;
+        const x1 = origBox.x;
+        const y1 = origBox.y;
+        const x2 = origBox.x + origBox.w;
+        const y2 = origBox.y + origBox.h;
 
-    if (draftBoxStart) {
-      setDraftBoxEnd(pt);
-    }
-  };
+        let nx1 = x1;
+        let ny1 = y1;
+        let nx2 = x2;
+        let ny2 = y2;
+        if (corner === 'nw') {
+          nx1 = pt.x;
+          ny1 = pt.y;
+        } else if (corner === 'ne') {
+          nx2 = pt.x;
+          ny1 = pt.y;
+        } else if (corner === 'sw') {
+          nx1 = pt.x;
+          ny2 = pt.y;
+        } else {
+          nx2 = pt.x;
+          ny2 = pt.y;
+        }
 
-  const handleStagePointerUp = async (e: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingId && dragPos) {
-      onMoveBalloon(draggingId, dragPos.x, dragPos.y);
-      setDraggingId(null);
-      setDragPos(null);
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore if capture was already released
-      }
-      return;
-    }
-
-    if (draftBoxStart && draftBoxEnd && metrics && pdfDoc) {
-      const box = normalizeRect(
-        draftBoxStart.x,
-        draftBoxStart.y,
-        draftBoxEnd.x,
-        draftBoxEnd.y
-      );
-      setDraftBoxStart(null);
-      setDraftBoxEnd(null);
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-
-      const pixelW = box.w * metrics.cssWidth;
-      const pixelH = box.h * metrics.cssHeight;
-      if (pixelW < 6 || pixelH < 6) {
+        const nextBox = normalizeRect(nx1, ny1, nx2, ny2);
+        setResizeState((prev) => (prev ? { ...prev, liveBox: nextBox } : null));
         return;
       }
 
-      // Hybrid Capture Priority:
-      // Step 1: Query PDF.js vector text first (instant, zero OCR overhead)
-      try {
-        const vectorText = await extractVectorTextInBox(pdfDoc, currentPage, box);
-        if (vectorText) {
-          onAddCapturedBalloon(box, vectorText, 'pdf-text');
+      if (dragBalloonIds && dragOriginRef.current) {
+        setDragDelta({
+          dx: pt.x - dragOriginRef.current.x,
+          dy: pt.y - dragOriginRef.current.y,
+        });
+        return;
+      }
+
+      if (marqueeStart) {
+        setMarqueeEnd(pt);
+        return;
+      }
+
+      if (draftBoxStart) {
+        setDraftBoxEnd(pt);
+      }
+    };
+
+    const handleStagePointerUp = async (e: React.PointerEvent<SVGSVGElement>) => {
+      if (resizeState) {
+        const { balloonId, liveBox } = resizeState;
+        setResizeState(null);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+        if (metrics && liveBox.w * metrics.cssWidth >= 4 && liveBox.h * metrics.cssHeight >= 4) {
+          onUpdateBalloonBox(balloonId, liveBox);
+        }
+        return;
+      }
+
+      if (dragBalloonIds) {
+        const ids = dragBalloonIds;
+        const { dx, dy } = dragDelta;
+        setDragBalloonIds(null);
+        dragOriginRef.current = null;
+        setDragDelta({ dx: 0, dy: 0 });
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+        if (Math.abs(dx) > 0.0005 || Math.abs(dy) > 0.0005) {
+          onMoveBalloonsByDelta(ids, dx, dy);
+        }
+        return;
+      }
+
+      if (marqueeStart && marqueeEnd) {
+        const rect = normalizeRect(marqueeStart.x, marqueeStart.y, marqueeEnd.x, marqueeEnd.y);
+        setMarqueeStart(null);
+        setMarqueeEnd(null);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+
+        if (metrics && rect.w * metrics.cssWidth >= 5 && rect.h * metrics.cssHeight >= 5) {
+          const hitIds = pageBalloons
+            .filter(
+              (b) =>
+                b.x >= rect.x &&
+                b.x <= rect.x + rect.w &&
+                b.y >= rect.y &&
+                b.y <= rect.y + rect.h
+            )
+            .map((b) => b.id);
+          if (e.shiftKey) {
+            onSetSelection(Array.from(new Set([...selectedIds, ...hitIds])));
+          } else {
+            onSetSelection(hitIds);
+          }
+        }
+        return;
+      }
+
+      if (draftBoxStart && draftBoxEnd && metrics && pdfDoc) {
+        const box = normalizeRect(draftBoxStart.x, draftBoxStart.y, draftBoxEnd.x, draftBoxEnd.y);
+        setDraftBoxStart(null);
+        setDraftBoxEnd(null);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+
+        if (box.w * metrics.cssWidth < 6 || box.h * metrics.cssHeight < 6) {
           return;
         }
-      } catch (err) {
-        onNotify(
-          err instanceof Error ? err.message : 'Vector text read failed; trying local OCR.',
-          'warning'
-        );
+
+        const { text, source } = await extractHybridBoxText(box);
+        onAddCapturedBalloon(box, text, source);
       }
+    };
 
-      // Step 2: Vector text was empty -> fall back to local on-device Tesseract WASM OCR
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        onAddCapturedBalloon(box, '', 'manual');
-        return;
-      }
+    const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setIsDragOver(false);
+      const file = e.dataTransfer.files?.[0];
+      if (file) onOpenFile(file);
+    };
 
-      onSetOcrRunning(true);
-      try {
-        const ocr = await recognizeCanvasRegion(canvas, box, ocrRotation);
-        onAddCapturedBalloon(box, ocr.text, 'ocr');
-        if (!ocr.text) {
-          onNotify(
-            'Local OCR found no text in selection — try adjusting OCR rotation (0° / 90° / 270°) or edit directly in table.',
-            'warning'
-          );
-        }
-      } catch (err) {
-        onNotify(
-          err instanceof Error
-            ? `Local OCR failed: ${err.message}`
-            : 'Local OCR failed on selected region.',
-          'error'
-        );
-        onAddCapturedBalloon(box, '', 'manual');
-      } finally {
-        onSetOcrRunning(false);
-      }
-    }
-  };
+    const draftRect =
+      draftBoxStart && draftBoxEnd
+        ? normalizeRect(draftBoxStart.x, draftBoxStart.y, draftBoxEnd.x, draftBoxEnd.y)
+        : null;
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      onOpenFile(file);
-    }
-  };
+    const marqueeRect =
+      marqueeStart && marqueeEnd
+        ? normalizeRect(marqueeStart.x, marqueeStart.y, marqueeEnd.x, marqueeEnd.y)
+        : null;
 
-  const draftRect =
-    draftBoxStart && draftBoxEnd
-      ? normalizeRect(draftBoxStart.x, draftBoxStart.y, draftBoxEnd.x, draftBoxEnd.y)
-      : null;
+    const scaledRadius = Math.max(8, balloonStyle.radiusPx * zoom);
+    const fontScale = balloonStyle.fontScale ?? 1;
+    const svgCursor = isPanning
+      ? 'cursor-grabbing'
+      : isSpaceDown
+        ? 'cursor-grab'
+        : tool === 'box' || tool === 'balloon'
+          ? 'cursor-crosshair'
+          : dragBalloonIds
+            ? 'cursor-grabbing'
+            : 'cursor-default';
 
-  const scaledRadius = Math.max(8, balloonStyle.radiusPx * zoom);
-  const svgCursor =
-    tool === 'box' || tool === 'balloon'
-      ? 'cursor-crosshair'
-      : draggingId
-        ? 'cursor-grabbing'
-        : 'cursor-default';
+    const singleSelectedWithBox =
+      selectedOnPage.length === 1 && selectedOnPage[0].box ? selectedOnPage[0] : null;
 
-  return (
-    <div
-      className={`relative flex-1 min-h-0 min-w-0 overflow-auto bg-slate-200/80 dark:bg-[#070A10] transition-colors ${
-        isDragOver ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/40 dark:bg-blue-950/20' : ''
-      }`}
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!isDragOver) setIsDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsDragOver(false);
-      }}
-      onDrop={handleDrop}
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,.json,.balloon.json"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) onOpenFile(f);
-          e.target.value = '';
+    return (
+      <div
+        ref={scrollContainerRef}
+        onPointerDown={handleContainerPointerDown}
+        onPointerMove={handleContainerPointerMove}
+        onPointerUp={handleContainerPointerUp}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
         }}
-      />
+        className={`relative flex-1 min-h-0 min-w-0 overflow-auto bg-slate-200/80 dark:bg-[#070A10] transition-colors ${
+          isDragOver ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/40 dark:bg-blue-950/20' : ''
+        }`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDragOver) setIsDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setIsDragOver(false);
+        }}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,.json,.balloon.json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onOpenFile(f);
+            e.target.value = '';
+          }}
+        />
 
-      {/* Active OCR progress banner */}
-      {isOcrRunning && (
-        <div className="sticky top-3 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
-          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-slate-900/95 dark:bg-slate-800 text-white text-xs font-medium shadow-md border border-slate-700">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-            <span>Running local on-device OCR ({ocrRotation}°)…</span>
+        {/* Crash Recovery "Resume Previous Session?" Banner */}
+        {!pdfDoc && resumeCandidate && (
+          <div className="sticky top-3 left-0 right-0 z-20 flex justify-center px-4">
+            <div className="w-full max-w-2xl flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-md bg-white dark:bg-[#111827] border border-blue-200 dark:border-blue-800/80 shadow-sm text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <RotateCcw className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="min-w-0">
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    Resume previous session?
+                  </span>{' '}
+                  <span className="text-slate-600 dark:text-slate-400 truncate">
+                    {resumeCandidate.fileName} · {resumeCandidate.balloonCount}{' '}
+                    {resumeCandidate.balloonCount === 1 ? 'characteristic' : 'characteristics'} ·{' '}
+                    {formatRelativeTime(resumeCandidate.savedAt)}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onResumeSession(resumeCandidate.id)}
+                  className="h-7 px-3 rounded text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 transition-colors cursor-pointer"
+                >
+                  Resume
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissResume}
+                  className="inline-flex items-center justify-center w-7 h-7 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Dismiss resume prompt"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {!pdfDoc ? (
-        /* Zero-State Engineering Print Drop Zone */
-        <div className="h-full w-full flex items-center justify-center p-6">
-          <div className="w-full max-w-xl rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-8 text-center">
-            <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 mb-4">
-              <FileUp className="w-5 h-5" />
+        {/* Contextual Multi-Select Alignment / Re-read OCR Action Bar */}
+        {pdfDoc && selectedOnPage.length > 0 && (
+          <div className="sticky top-2.5 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
+            <div className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/95 dark:bg-[#111827]/95 border border-slate-200 dark:border-slate-700 shadow-md text-xs">
+              <span className="px-1.5 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                {selectedOnPage.length === 1
+                  ? `#${selectedOnPage[0].charNo}`
+                  : `${selectedOnPage.length} selected`}
+              </span>
+
+              {selectedOnPage.length === 1 && (
+                <>
+                  {singleSelectedWithBox && (
+                    <button
+                      type="button"
+                      disabled={isOcrRunning}
+                      onClick={reReadSelectedBalloon}
+                      className="inline-flex items-center gap-1 h-6 px-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                      title="Re-read vector text or local OCR from current capture box"
+                    >
+                      <ScanSearch className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Re-read Text/OCR</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onAddSubBalloon(selectedOnPage[0].id)}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Add grouped sub-balloon (e.g., 5.1 / 5.2 or 5A / 5B)"
+                  >
+                    <GitBranchPlus className="w-3.5 h-3.5" />
+                    <span>Add Sub</span>
+                  </button>
+                </>
+              )}
+
+              {selectedOnPage.length >= 2 && (
+                <>
+                  <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                  <button
+                    type="button"
+                    onClick={() => onAlignSelected('left')}
+                    className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Align Left"
+                    aria-label="Align Left"
+                  >
+                    <AlignStartVertical className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignSelected('right')}
+                    className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Align Right"
+                    aria-label="Align Right"
+                  >
+                    <AlignEndVertical className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignSelected('top')}
+                    className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Align Top"
+                    aria-label="Align Top"
+                  >
+                    <AlignStartHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignSelected('bottom')}
+                    className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Align Bottom"
+                    aria-label="Align Bottom"
+                  >
+                    <AlignEndHorizontal className="w-3.5 h-3.5" />
+                  </button>
+
+                  {selectedOnPage.length >= 3 && (
+                    <>
+                      <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                      <button
+                        type="button"
+                        onClick={() => onDistributeSelected('horizontal')}
+                        className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Distribute Horizontally"
+                        aria-label="Distribute Horizontally"
+                      >
+                        <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDistributeSelected('vertical')}
+                        className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Distribute Vertically"
+                        aria-label="Distribute Vertically"
+                      >
+                        <AlignVerticalSpaceAround className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+
+                  <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                  <button
+                    type="button"
+                    onClick={onGroupSelected}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Group selected balloons as sub-numbers"
+                  >
+                    <Group className="w-3.5 h-3.5" />
+                    <span>Group</span>
+                  </button>
+                </>
+              )}
             </div>
+          </div>
+        )}
 
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              Open an engineering print to start ballooning
-            </h1>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              Drop a multi-page CAD vector PDF, scanned raster print (PNG/JPG), or saved{' '}
-              <span className="font-mono text-xs text-slate-700 dark:text-slate-300">
-                .balloon.json
-              </span>{' '}
-              project here.
-            </p>
-
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                disabled={isLoadingDoc}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md text-white bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors cursor-pointer"
-              >
-                <FileUp className="w-4 h-4" />
-                <span>{isLoadingDoc ? 'Opening print…' : 'Open PDF or Image'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isLoadingDoc}
-                onClick={onLoadSample}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-              >
-                <Layers className="w-4 h-4" />
-                <span>Load Sample 2-Sheet CAD Print</span>
-              </button>
-            </div>
-
-            <div className="mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-500 shrink-0" />
+        {/* Active OCR Progress Banner */}
+        {isOcrRunning && (
+          <div className="sticky top-12 left-0 right-0 z-20 flex justify-center pointer-events-none px-4">
+            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-slate-900/95 dark:bg-slate-800 text-white text-xs font-medium shadow-md border border-slate-700">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
               <span>
-                100% local browser execution · Zero uploads, zero external APIs, ITAR-safe
+                Running local on-device OCR ({ocrRotation === 'auto' ? 'Auto' : `${ocrRotation}°`})…
               </span>
             </div>
           </div>
-        </div>
-      ) : (
-        /* Active PDF Canvas + Crisp Vector SVG Balloon Layer */
-        <div className="min-h-full min-w-full flex items-start justify-center p-6">
-          <div
-            ref={stageRef}
-            className="relative bg-white shadow-md border border-slate-300 dark:border-slate-700 select-none shrink-0"
-            style={{
-              width: metrics ? `${metrics.cssWidth}px` : undefined,
-              height: metrics ? `${metrics.cssHeight}px` : undefined,
-            }}
-          >
-            <canvas ref={canvasRef} className="block" />
+        )}
 
-            {metrics && (
-              <svg
-                width={metrics.cssWidth}
-                height={metrics.cssHeight}
-                viewBox={`0 0 ${metrics.cssWidth} ${metrics.cssHeight}`}
-                className={`absolute inset-0 ${svgCursor}`}
-                onPointerDown={handleStagePointerDown}
-                onPointerMove={handleStagePointerMove}
-                onPointerUp={handleStagePointerUp}
-                onPointerLeave={() => setCursorZone('')}
-              >
-                {/* Render balloons, capture boxes, and perimeter-anchored leader lines */}
-                {pageBalloons.map((b) => {
-                  const isSelected = b.id === selectedId;
-                  const activeX = draggingId === b.id && dragPos ? dragPos.x : b.x;
-                  const activeY = draggingId === b.id && dragPos ? dragPos.y : b.y;
-                  const cx = activeX * metrics.cssWidth;
-                  const cy = activeY * metrics.cssHeight;
+        {!pdfDoc ? (
+          /* Zero-State Drop Zone + Local Recent Drawings */
+          <div className="min-h-full w-full flex flex-col items-center justify-center p-6 gap-5">
+            <div className="w-full max-w-xl rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-8 text-center">
+              <div className="mx-auto w-11 h-11 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 mb-4">
+                <FileUp className="w-5 h-5" />
+              </div>
 
-                  const boxPx = b.box
-                    ? {
-                        minX: b.box.x * metrics.cssWidth,
-                        minY: b.box.y * metrics.cssHeight,
-                        maxX: (b.box.x + b.box.w) * metrics.cssWidth,
-                        maxY: (b.box.y + b.box.h) * metrics.cssHeight,
-                        w: b.box.w * metrics.cssWidth,
-                        h: b.box.h * metrics.cssHeight,
-                      }
-                    : null;
+              <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                Open an engineering print to start ballooning
+              </h1>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                Drop a multi-page CAD vector PDF, scanned raster print (PNG/JPG), or saved{' '}
+                <span className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                  .balloon.json
+                </span>{' '}
+                project here.
+              </p>
 
-                  const leader =
-                    boxPx && balloonStyle.leaderStyle !== 'none'
-                      ? computeLeaderSegment({ x: cx, y: cy }, scaledRadius, boxPx)
-                      : null;
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={isLoadingDoc}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md text-white bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 transition-colors cursor-pointer"
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>{isLoadingDoc ? 'Opening print…' : 'Open PDF or Image'}</span>
+                </button>
 
-                  const label = b.charNo || '?';
-                  const fontSize =
-                    label.length <= 2
-                      ? scaledRadius * 0.96
-                      : label.length === 3
-                        ? scaledRadius * 0.78
-                        : scaledRadius * 0.64;
+                <button
+                  type="button"
+                  disabled={isLoadingDoc}
+                  onClick={onLoadSample}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                >
+                  <Layers className="w-4 h-4" />
+                  <span>Load Sample 2-Sheet CAD Print</span>
+                </button>
+              </div>
 
-                  return (
-                    <g key={b.id}>
-                      {/* Capture Box */}
-                      {boxPx && balloonStyle.showCaptureBoxes && (
-                        <rect
-                          x={boxPx.minX}
-                          y={boxPx.minY}
-                          width={boxPx.w}
-                          height={boxPx.h}
-                          fill={isSelected ? '#2563EB' : balloonStyle.strokeColor}
-                          fillOpacity={isSelected ? 0.1 : 0.05}
-                          stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
-                          strokeOpacity={isSelected ? 0.9 : 0.6}
-                          strokeWidth={isSelected ? 1.5 : 1}
-                          className="pointer-events-none"
-                        />
-                      )}
+              <div className="mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-500 shrink-0" />
+                <span>
+                  100% local browser execution · Auto-saved to IndexedDB · Zero uploads
+                </span>
+              </div>
+            </div>
 
-                      {/* Perimeter-anchored Leader Line */}
-                      {leader && (
-                        <line
-                          x1={leader.x1}
-                          y1={leader.y1}
-                          x2={leader.x2}
-                          y2={leader.y2}
-                          stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
-                          strokeWidth={Math.max(1.2, 1.35 * zoom)}
-                          strokeLinecap="round"
-                          className="pointer-events-none"
-                        />
-                      )}
-
-                      {/* Draggable Balloon Ring */}
-                      <g
-                        onPointerDown={(e) => handleBalloonPointerDown(e, b)}
-                        className={tool === 'select' ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}
+            {recentSessions.length > 0 && (
+              <div className="w-full max-w-xl rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Recent Local Drawings</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearRecentSessions}
+                    className="text-[11px] text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 cursor-pointer"
+                  >
+                    Clear all
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-200/80 dark:divide-slate-800 max-h-44 overflow-y-auto">
+                  {recentSessions.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 px-4 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onResumeSession(item.id)}
+                        className="flex-1 min-w-0 text-left cursor-pointer"
                       >
-                        {isSelected && (
-                          <circle
-                            cx={cx}
-                            cy={cy}
-                            r={scaledRadius + 4}
-                            fill="none"
-                            stroke="#2563EB"
-                            strokeWidth={1.75}
-                            strokeDasharray="3 2"
-                          />
-                        )}
-
-                        <circle
-                          cx={cx}
-                          cy={cy}
-                          r={scaledRadius}
-                          fill={balloonStyle.fillColor}
-                          fillOpacity={balloonStyle.fillOpacity}
-                          stroke={balloonStyle.strokeColor}
-                          strokeWidth={Math.max(1.5, 1.8 * zoom)}
-                        />
-
-                        <text
-                          x={cx}
-                          y={cy}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fill={balloonStyle.textColor}
-                          fontSize={fontSize}
-                          fontWeight={700}
-                          fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                          className="pointer-events-none select-none"
-                        >
-                          {label}
-                        </text>
-                      </g>
-                    </g>
-                  );
-                })}
-
-                {/* Active Rubber-Band Box Capture Preview */}
-                {draftRect && (
-                  <rect
-                    x={draftRect.x * metrics.cssWidth}
-                    y={draftRect.y * metrics.cssHeight}
-                    width={draftRect.w * metrics.cssWidth}
-                    height={draftRect.h * metrics.cssHeight}
-                    fill="#2563EB"
-                    fillOpacity={0.12}
-                    stroke="#2563EB"
-                    strokeWidth={1.5}
-                    strokeDasharray="4 3"
-                    className="pointer-events-none"
-                  />
-                )}
-              </svg>
-            )}
-
-            {isRendering && (
-              <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Rendering…</span>
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.fileName}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {item.partNumber ? `${item.partNumber} · ` : ''}
+                          {item.balloonCount} chars · {item.pageCount}{' '}
+                          {item.pageCount === 1 ? 'sheet' : 'sheets'} ·{' '}
+                          {formatRelativeTime(item.savedAt)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRecentSession(item.id)}
+                        className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        title="Remove from recent drawings"
+                        aria-label={`Remove ${item.fileName}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
-        </div>
-      )}
+        ) : (
+          /* Active PDF Canvas + Crisp Vector SVG Balloon Overlay */
+          <div className="min-h-full min-w-full flex items-start justify-center p-6">
+            <div
+              ref={stageRef}
+              className="relative bg-white shadow-md border border-slate-300 dark:border-slate-700 select-none shrink-0"
+              style={{
+                width: metrics ? `${metrics.cssWidth}px` : undefined,
+                height: metrics ? `${metrics.cssHeight}px` : undefined,
+              }}
+            >
+              <canvas ref={canvasRef} className="block" />
 
-      {/* Quiet bottom-left coordinate/zone HUD when drawing is active */}
-      {pdfDoc && metrics && (
-        <div className="sticky bottom-2.5 left-2.5 inline-flex items-center gap-2 ml-2.5 mb-2 px-2.5 py-1 rounded bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 pointer-events-none">
-          <span>{cursorZone || `Sht ${currentPage}`}</span>
-          <span className="text-slate-300 dark:text-slate-700">·</span>
-          <span>
-            {Math.round(metrics.pdfWidth)}×{Math.round(metrics.pdfHeight)} pt
-          </span>
-          {metrics.rotation !== 0 && (
-            <>
-              <span className="text-slate-300 dark:text-slate-700">·</span>
-              <span>Page Rot {metrics.rotation}°</span>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
+              {metrics && (
+                <svg
+                  width={metrics.cssWidth}
+                  height={metrics.cssHeight}
+                  viewBox={`0 0 ${metrics.cssWidth} ${metrics.cssHeight}`}
+                  className={`absolute inset-0 ${svgCursor}`}
+                  onPointerDown={handleStagePointerDown}
+                  onPointerMove={handleStagePointerMove}
+                  onPointerUp={handleStagePointerUp}
+                  onPointerLeave={() => setCursorZone('')}
+                >
+                  {pageBalloons.map((b) => {
+                    const isSelected = selectedIdSet.has(b.id);
+                    const isDraggingThis = Boolean(dragBalloonIds?.includes(b.id));
+                    const activeX = isDraggingThis ? clamp01(b.x + dragDelta.dx) : b.x;
+                    const activeY = isDraggingThis ? clamp01(b.y + dragDelta.dy) : b.y;
+                    const cx = activeX * metrics.cssWidth;
+                    const cy = activeY * metrics.cssHeight;
+
+                    const activeBox =
+                      resizeState && resizeState.balloonId === b.id
+                        ? resizeState.liveBox
+                        : b.box;
+
+                    const boxPx = activeBox
+                      ? {
+                          minX: activeBox.x * metrics.cssWidth,
+                          minY: activeBox.y * metrics.cssHeight,
+                          maxX: (activeBox.x + activeBox.w) * metrics.cssWidth,
+                          maxY: (activeBox.y + activeBox.h) * metrics.cssHeight,
+                          w: activeBox.w * metrics.cssWidth,
+                          h: activeBox.h * metrics.cssHeight,
+                        }
+                      : null;
+
+                    const leader =
+                      boxPx && balloonStyle.leaderStyle !== 'none'
+                        ? computeLeaderSegment({ x: cx, y: cy }, scaledRadius, boxPx)
+                        : null;
+
+                    const arrowWings =
+                      leader && balloonStyle.leaderStyle === 'arrow'
+                        ? computeArrowheadWings(leader, 7.5 * Math.max(0.85, zoom), 3.2 * Math.max(0.85, zoom))
+                        : null;
+
+                    const label = b.charNo || '?';
+                    const baseFontSize =
+                      label.length <= 2
+                        ? scaledRadius * 0.96
+                        : label.length === 3
+                          ? scaledRadius * 0.78
+                          : scaledRadius * 0.64;
+                    const fontSize = baseFontSize * fontScale;
+
+                    const shapePoints =
+                      balloonStyle.shape !== 'circle'
+                        ? getBalloonShapeVertices(balloonStyle.shape, scaledRadius)
+                            .map((p) => `${(cx + p.x).toFixed(1)},${(cy + p.y).toFixed(1)}`)
+                            .join(' ')
+                        : '';
+
+                    const showResizeHandles =
+                      tool === 'select' &&
+                      isSelected &&
+                      selectedOnPage.length === 1 &&
+                      Boolean(boxPx);
+
+                    return (
+                      <g key={b.id}>
+                        {/* Capture Box */}
+                        {boxPx && (balloonStyle.showCaptureBoxes || showResizeHandles) && (
+                          <rect
+                            x={boxPx.minX}
+                            y={boxPx.minY}
+                            width={boxPx.w}
+                            height={boxPx.h}
+                            fill={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                            fillOpacity={isSelected ? 0.1 : 0.05}
+                            stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                            strokeOpacity={isSelected ? 0.92 : 0.6}
+                            strokeWidth={isSelected ? 1.5 : 1}
+                            className="pointer-events-none"
+                          />
+                        )}
+
+                        {/* Capture Box Corner Resize Handles */}
+                        {showResizeHandles && boxPx && (
+                          <>
+                            {(
+                              [
+                                ['nw', boxPx.minX, boxPx.minY, 'cursor-nwse-resize'],
+                                ['ne', boxPx.maxX, boxPx.minY, 'cursor-nesw-resize'],
+                                ['sw', boxPx.minX, boxPx.maxY, 'cursor-nesw-resize'],
+                                ['se', boxPx.maxX, boxPx.maxY, 'cursor-nwse-resize'],
+                              ] as Array<[ResizeCorner, number, number, string]>
+                            ).map(([corner, hx, hy, cursorCls]) => (
+                              <rect
+                                key={corner}
+                                x={hx - 4}
+                                y={hy - 4}
+                                width={8}
+                                height={8}
+                                rx={1.5}
+                                fill="#FFFFFF"
+                                stroke="#2563EB"
+                                strokeWidth={1.5}
+                                className={cursorCls}
+                                onPointerDown={(e) => handleCornerResizeDown(e, b, corner)}
+                              />
+                            ))}
+                          </>
+                        )}
+
+                        {/* Perimeter-anchored Leader Line + Optional Arrowhead */}
+                        {leader && (
+                          <>
+                            <line
+                              x1={leader.x1}
+                              y1={leader.y1}
+                              x2={leader.x2}
+                              y2={leader.y2}
+                              stroke={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                              strokeWidth={Math.max(1.2, 1.35 * zoom)}
+                              strokeLinecap="round"
+                              className="pointer-events-none"
+                            />
+                            {arrowWings && (
+                              <polygon
+                                points={`${leader.x2},${leader.y2} ${arrowWings[0].x},${arrowWings[0].y} ${arrowWings[1].x},${arrowWings[1].y}`}
+                                fill={isSelected ? '#2563EB' : balloonStyle.strokeColor}
+                                className="pointer-events-none"
+                              />
+                            )}
+                          </>
+                        )}
+
+                        {/* Draggable Balloon Shape */}
+                        <g
+                          onPointerDown={(e) => handleBalloonPointerDown(e, b)}
+                          className={
+                            tool === 'select'
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'cursor-pointer'
+                          }
+                        >
+                          {isSelected && (
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={scaledRadius + 4.5}
+                              fill="none"
+                              stroke="#2563EB"
+                              strokeWidth={1.75}
+                              strokeDasharray="3 2"
+                            />
+                          )}
+
+                          {balloonStyle.shape === 'circle' ? (
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={scaledRadius}
+                              fill={balloonStyle.fillColor}
+                              fillOpacity={balloonStyle.fillOpacity}
+                              stroke={balloonStyle.strokeColor}
+                              strokeWidth={Math.max(1.5, 1.8 * zoom)}
+                            />
+                          ) : (
+                            <polygon
+                              points={shapePoints}
+                              fill={balloonStyle.fillColor}
+                              fillOpacity={balloonStyle.fillOpacity}
+                              stroke={balloonStyle.strokeColor}
+                              strokeWidth={Math.max(1.5, 1.8 * zoom)}
+                              strokeLinejoin="round"
+                            />
+                          )}
+
+                          <text
+                            x={cx}
+                            y={cy}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fill={balloonStyle.textColor}
+                            fontSize={fontSize}
+                            fontWeight={700}
+                            fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                            className="pointer-events-none select-none"
+                          >
+                            {label}
+                          </text>
+                        </g>
+                      </g>
+                    );
+                  })}
+
+                  {/* Active Rubber-Band Box Capture Preview */}
+                  {draftRect && (
+                    <rect
+                      x={draftRect.x * metrics.cssWidth}
+                      y={draftRect.y * metrics.cssHeight}
+                      width={draftRect.w * metrics.cssWidth}
+                      height={draftRect.h * metrics.cssHeight}
+                      fill="#2563EB"
+                      fillOpacity={0.12}
+                      stroke="#2563EB"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      className="pointer-events-none"
+                    />
+                  )}
+
+                  {/* Active Select Marquee Preview */}
+                  {marqueeRect && (
+                    <rect
+                      x={marqueeRect.x * metrics.cssWidth}
+                      y={marqueeRect.y * metrics.cssHeight}
+                      width={marqueeRect.w * metrics.cssWidth}
+                      height={marqueeRect.h * metrics.cssHeight}
+                      fill="#2563EB"
+                      fillOpacity={0.08}
+                      stroke="#2563EB"
+                      strokeWidth={1.25}
+                      strokeDasharray="3 2"
+                      className="pointer-events-none"
+                    />
+                  )}
+                </svg>
+              )}
+
+              {isRendering && (
+                <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Rendering…</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quiet bottom-left coordinate/zone HUD */}
+        {pdfDoc && metrics && (
+          <div className="sticky bottom-2.5 left-2.5 inline-flex items-center gap-2 ml-2.5 mb-2 px-2.5 py-1 rounded bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 pointer-events-none">
+            <span>{cursorZone || `Sht ${currentPage}`}</span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>
+              {Math.round(metrics.pdfWidth)}×{Math.round(metrics.pdfHeight)} pt
+            </span>
+            {metrics.rotation !== 0 && (
+              <>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>Page Rot {metrics.rotation}°</span>
+              </>
+            )}
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>Ctrl+Wheel Zoom · Space+Drag Pan</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+
+DrawingCanvas.displayName = 'DrawingCanvas';

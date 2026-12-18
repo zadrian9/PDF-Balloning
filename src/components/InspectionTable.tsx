@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Hash, Search, Trash2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  GitBranchPlus,
+  GripVertical,
+  Hash,
+  Lock,
+  Plus,
+  Search,
+  SquareCode,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
 import {
   GDT_SYMBOLS,
   type BalloonItem,
@@ -7,17 +18,22 @@ import {
   type DrawingUnit,
   type FairHeader,
   type FeatureType,
+  type NumberingConfig,
   type TableMode,
 } from '../types';
+import { formatFeatureControlFrame } from '../utils/dimensionParser';
 
 interface InspectionTableProps {
   tableMode: TableMode;
   onChangeTableMode: (mode: TableMode) => void;
   fairHeader: FairHeader;
   onChangeFairHeader: (header: FairHeader) => void;
+  numbering: NumberingConfig;
+  onChangeNumbering: (next: NumberingConfig) => void;
   balloons: BalloonItem[];
-  selectedId: string | null;
-  onSelectBalloon: (id: string) => void;
+  selectedIds: string[];
+  activeUnits: 'in' | 'mm';
+  onSelectBalloon: (id: string, additive?: boolean) => void;
   onUpdateField: <K extends keyof BalloonItem>(
     id: string,
     field: K,
@@ -25,6 +41,11 @@ interface InspectionTableProps {
   ) => void;
   onDeleteBalloon: (id: string) => void;
   onRenumber: () => void;
+  onAddSubBalloon: (parentId: string) => void;
+  onInsertAfter: (afterId: string) => void;
+  onReorderBalloon: (fromId: string, toId: string) => void;
+  onConvertRowUnits: (id: string) => void;
+  onConvertAllUnits: (target: 'in' | 'mm') => void;
 }
 
 const DESIGNATOR_OPTIONS: CharDesignator[] = [
@@ -49,6 +70,8 @@ const FEATURE_TYPE_OPTIONS: FeatureType[] = [
 
 const UNIT_OPTIONS: DrawingUnit[] = ['in', 'mm', 'deg', ''];
 
+const FCF_SYMBOLS = ['⌖', '⊥', '∥', '⌭', '⏥', '○', '⌓', '↗', '⌰', '⌸', '⌹'];
+
 interface ActiveInputMeta {
   balloonId: string;
   field: 'requirement' | 'comments' | 'results' | 'tooling';
@@ -60,25 +83,47 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   onChangeTableMode,
   fairHeader,
   onChangeFairHeader,
+  numbering,
+  onChangeNumbering,
   balloons,
-  selectedId,
+  selectedIds,
+  activeUnits,
   onSelectBalloon,
   onUpdateField,
   onDeleteBalloon,
   onRenumber,
+  onAddSubBalloon,
+  onInsertAfter,
+  onReorderBalloon,
+  onConvertRowUnits,
+  onConvertAllUnits,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
+  const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
+
+  // GD&T Feature Control Frame Builder state
+  const [fcfOpen, setFcfOpen] = useState(false);
+  const [fcfSymbol, setFcfSymbol] = useState('⌖');
+  const [fcfDia, setFcfDia] = useState(true);
+  const [fcfTol, setFcfTol] = useState('0.005');
+  const [fcfMod, setFcfMod] = useState<'' | 'Ⓜ' | 'Ⓛ'>('Ⓜ');
+  const [fcfA, setFcfA] = useState('A');
+  const [fcfB, setFcfB] = useState('B');
+  const [fcfC, setFcfC] = useState('C');
+
   const activeInputRef = useRef<ActiveInputMeta | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const primarySelectedId = selectedIds[0] ?? null;
 
-  // Smoothly scroll newly selected row into view
   useEffect(() => {
-    if (!selectedId) return;
-    const row = rowRefs.current.get(selectedId);
+    if (!primarySelectedId) return;
+    const row = rowRefs.current.get(primarySelectedId);
     if (row) {
       row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [selectedId]);
+  }, [primarySelectedId]);
 
   const filteredBalloons = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -94,7 +139,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
     );
   }, [balloons, searchQuery]);
 
-  const handleInsertSymbol = (symbol: string) => {
+  const insertTextIntoActiveOrSelected = (snippet: string) => {
     const active = activeInputRef.current;
     if (active && document.contains(active.el)) {
       const target = balloons.find((b) => b.id === active.balloonId);
@@ -102,23 +147,42 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
         const currentVal = target[active.field] ?? '';
         const start = active.el.selectionStart ?? currentVal.length;
         const end = active.el.selectionEnd ?? currentVal.length;
-        const nextVal = currentVal.slice(0, start) + symbol + currentVal.slice(end);
+        const nextVal = currentVal.slice(0, start) + snippet + currentVal.slice(end);
         onUpdateField(active.balloonId, active.field, nextVal);
         requestAnimationFrame(() => {
           active.el.focus();
-          const caret = start + symbol.length;
+          const caret = start + snippet.length;
           active.el.setSelectionRange(caret, caret);
         });
         return;
       }
     }
 
-    // Fallback: append to currently selected balloon's requirement field
-    const fallbackId = selectedId ?? balloons[balloons.length - 1]?.id;
+    const fallbackId = primarySelectedId ?? balloons[balloons.length - 1]?.id;
     if (!fallbackId) return;
     const target = balloons.find((b) => b.id === fallbackId);
     if (!target) return;
-    onUpdateField(fallbackId, 'requirement', `${target.requirement}${symbol}`);
+    const spacer = target.requirement && !target.requirement.endsWith(' ') && snippet.startsWith('[') ? ' ' : '';
+    onUpdateField(fallbackId, 'requirement', `${target.requirement}${spacer}${snippet}`);
+  };
+
+  const fcfPreview = formatFeatureControlFrame({
+    symbol: fcfSymbol,
+    diameterZone: fcfDia,
+    tolerance: fcfTol,
+    materialModifier: fcfMod,
+    datumA: fcfA,
+    datumB: fcfB,
+    datumC: fcfC,
+  });
+
+  const handleInsertFcf = () => {
+    insertTextIntoActiveOrSelected(fcfPreview);
+    const targetId = activeInputRef.current?.balloonId ?? primarySelectedId;
+    if (targetId) {
+      onUpdateField(targetId, 'featureType', 'GD&T');
+    }
+    setFcfOpen(false);
   };
 
   const cellInputCls =
@@ -126,11 +190,13 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
 
   const monoCellInputCls = `${cellInputCls} font-mono tabular-nums`;
 
+  const oppositeUnit: 'in' | 'mm' = activeUnits === 'in' ? 'mm' : 'in';
+
   return (
     <section className="flex flex-col h-full min-h-0 bg-white dark:bg-[#0F1522] text-slate-900 dark:text-slate-100">
-      {/* Top Sub-bar: Mode Toggle + Count + Search + Renumber */}
+      {/* Top Sub-bar: Mode Toggle + Count + Numbering Controls + Unit Convert + Filter */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <div
             className="inline-flex items-center p-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
             role="tablist"
@@ -167,9 +233,65 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
             {balloons.length} {balloons.length === 1 ? 'characteristic' : 'characteristics'}
           </span>
+
+          {/* Freeze Numbering & Sub-Number Style */}
+          <div className="inline-flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeNumbering({
+                  ...numbering,
+                  freezeNumbering: !numbering.freezeNumbering,
+                })
+              }
+              className={`inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                numbering.freezeNumbering
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-800'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+              title={
+                numbering.freezeNumbering
+                  ? 'Numbering Frozen: deleting or inserting preserves downstream FAIR numbers'
+                  : 'Auto-Renumbering active on delete/reorder'
+              }
+            >
+              {numbering.freezeNumbering ? (
+                <Lock className="w-3 h-3" />
+              ) : (
+                <Unlock className="w-3 h-3" />
+              )}
+              <span>{numbering.freezeNumbering ? 'Frozen #' : 'Auto #'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onChangeNumbering({
+                  ...numbering,
+                  subNumberStyle: numbering.subNumberStyle === 'decimal' ? 'alpha' : 'decimal',
+                })
+              }
+              className="h-6 px-2 text-[11px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+              title="Toggle grouped sub-balloon format: Decimal (5.1) vs Alpha (5A)"
+            >
+              Sub: {numbering.subNumberStyle === 'decimal' ? '5.1' : '5A'}
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {tableMode === 'shop' && balloons.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onConvertAllUnits(oppositeUnit)}
+              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+              title={`Convert all linear/diameter/radius dimensions by 25.4 to ${oppositeUnit}`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>All → {oppositeUnit}</span>
+            </button>
+          )}
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -178,7 +300,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter #, zone, callout…"
               aria-label="Filter characteristics"
-              className="h-7 w-44 pl-7 pr-2 text-xs rounded-md bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
+              className="h-7 w-40 pl-7 pr-2 text-xs rounded-md bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
             />
           </div>
 
@@ -187,10 +309,10 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
             disabled={balloons.length === 0}
             onClick={onRenumber}
             className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
-            title="Auto-renumber all characteristics sequentially (1..N)"
+            title="Renumber characteristics sequentially 1..N (preserving grouped sub-balloons)"
           >
             <Hash className="w-3.5 h-3.5" />
-            <span>Renumber 1..N</span>
+            <span>Renumber</span>
           </button>
         </div>
       </div>
@@ -258,23 +380,133 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
         </label>
       </div>
 
-      {/* One-Click GD&T Symbol Insert Bar */}
-      <div className="shrink-0 flex items-center gap-1 px-3 py-1 bg-slate-50/70 dark:bg-[#111827]/70 border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
-        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1.5 whitespace-nowrap shrink-0">
-          GD&amp;T
-        </span>
-        {GDT_SYMBOLS.map((item) => (
+      {/* GD&T Symbol Insert Bar + Feature Control Frame Builder */}
+      <div className="shrink-0 relative bg-slate-50/70 dark:bg-[#111827]/70 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-1 px-3 py-1 overflow-x-auto">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 whitespace-nowrap shrink-0">
+            GD&amp;T
+          </span>
+          {GDT_SYMBOLS.map((item) => (
+            <button
+              key={item.symbol}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertTextIntoActiveOrSelected(item.symbol)}
+              title={`Insert ${item.label} (${item.symbol})`}
+              className="inline-flex items-center justify-center min-w-[26px] h-6 px-1.5 text-xs font-mono rounded bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 cursor-pointer"
+            >
+              {item.symbol}
+            </button>
+          ))}
+
+          <span className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-1 shrink-0" />
+
           <button
-            key={item.symbol}
             type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => handleInsertSymbol(item.symbol)}
-            title={`Insert ${item.label} (${item.symbol})`}
-            className="inline-flex items-center justify-center min-w-[26px] h-6 px-1.5 text-xs font-mono rounded bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 cursor-pointer"
+            onClick={() => setFcfOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              fcfOpen
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-500'
+            }`}
+            title="Assemble a standardized GD&T Feature Control Frame [Symbol | Tol | Datums]"
           >
-            {item.symbol}
+            <SquareCode className="w-3.5 h-3.5" />
+            <span>FCF Builder</span>
           </button>
-        ))}
+        </div>
+
+        {/* Inline GD&T Feature Control Frame Builder Tray */}
+        {fcfOpen && (
+          <div className="px-3 py-2 bg-white dark:bg-[#0B0F17] border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={fcfSymbol}
+              onChange={(e) => setFcfSymbol(e.target.value)}
+              aria-label="GD&T Characteristic"
+              className="h-7 px-1.5 font-mono rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            >
+              {FCF_SYMBOLS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fcfDia}
+                onChange={(e) => setFcfDia(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              <span className="font-mono">Ø</span>
+            </label>
+
+            <input
+              type="text"
+              value={fcfTol}
+              onChange={(e) => setFcfTol(e.target.value)}
+              placeholder="0.005"
+              aria-label="GD&T Tolerance"
+              className="h-7 w-20 px-2 font-mono tabular-nums rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
+            />
+
+            <select
+              value={fcfMod}
+              onChange={(e) => setFcfMod(e.target.value as '' | 'Ⓜ' | 'Ⓛ')}
+              aria-label="Material Condition Modifier"
+              className="h-7 px-1.5 font-mono rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            >
+              <option value="">RFS</option>
+              <option value="Ⓜ">Ⓜ MMC</option>
+              <option value="Ⓛ">Ⓛ LMC</option>
+            </select>
+
+            <div className="inline-flex items-center gap-1">
+              <span className="text-[11px] text-slate-500">Datums</span>
+              <input
+                type="text"
+                maxLength={3}
+                value={fcfA}
+                onChange={(e) => setFcfA(e.target.value)}
+                placeholder="A"
+                aria-label="Primary Datum"
+                className="h-7 w-10 px-1.5 text-center font-mono uppercase rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              />
+              <input
+                type="text"
+                maxLength={3}
+                value={fcfB}
+                onChange={(e) => setFcfB(e.target.value)}
+                placeholder="B"
+                aria-label="Secondary Datum"
+                className="h-7 w-10 px-1.5 text-center font-mono uppercase rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              />
+              <input
+                type="text"
+                maxLength={3}
+                value={fcfC}
+                onChange={(e) => setFcfC(e.target.value)}
+                placeholder="C"
+                aria-label="Tertiary Datum"
+                className="h-7 w-10 px-1.5 text-center font-mono uppercase rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              />
+            </div>
+
+            <span className="px-2 py-1 font-mono text-xs text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700">
+              {fcfPreview}
+            </span>
+
+            <button
+              type="button"
+              disabled={balloons.length === 0}
+              onClick={handleInsertFcf}
+              className="h-7 px-3 rounded text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 cursor-pointer"
+            >
+              Insert FCF
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Data Grid */}
@@ -285,17 +517,17 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               No characteristics captured yet
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md">
-              Use <span className="font-medium text-slate-700 dark:text-slate-200">Box Capture</span>{' '}
-              to drag around any dimension callout on the print, or switch to{' '}
-              <span className="font-medium text-slate-700 dark:text-slate-200">Balloon</span> to
-              click-place numbered characteristics manually.
+              Use <span className="font-medium text-slate-700 dark:text-slate-200">Box Capture (C)</span>{' '}
+              to drag around any dimension callout, or press{' '}
+              <span className="font-medium text-slate-700 dark:text-slate-200">B</span> to click-place
+              numbered characteristics manually.
             </p>
           </div>
         ) : tableMode === 'as9102' ? (
-          /* AS9102 Rev C Form 3 Table (Fields 5–12) */
-          <table className="w-full border-collapse text-left min-w-[920px]">
+          <table className="w-full border-collapse text-left min-w-[980px]">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
               <tr className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <th className="py-2 px-1 w-7 text-center border-r border-slate-200/80 dark:border-slate-800" aria-label="Reorder" />
                 <th className="py-2 px-2 w-16 text-center border-r border-slate-200/80 dark:border-slate-800">
                   5. Char
                 </th>
@@ -311,35 +543,67 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 <th className="py-2 px-2 w-32 border-r border-slate-200/80 dark:border-slate-800">
                   9. Results
                 </th>
-                <th className="py-2 px-2 w-40 border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-36 border-r border-slate-200/80 dark:border-slate-800">
                   10. Tooling / Gauge
                 </th>
-                <th className="py-2 px-2 w-28 border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-24 border-r border-slate-200/80 dark:border-slate-800">
                   11. NCR #
                 </th>
-                <th className="py-2 px-2 min-w-[160px] border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 min-w-[150px] border-r border-slate-200/80 dark:border-slate-800">
                   12. Comments
                 </th>
-                <th className="py-2 px-1.5 w-9 text-center" aria-label="Actions" />
+                <th className="py-2 px-1.5 w-20 text-center" aria-label="Row actions" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
               {filteredBalloons.map((b) => {
-                const isSelected = b.id === selectedId;
+                const isSelected = selectedIdSet.has(b.id);
+                const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 return (
                   <tr
                     key={b.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedRowId(b.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', b.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (draggedRowId && draggedRowId !== b.id) {
+                        setDragOverRowId(b.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverRowId === b.id) setDragOverRowId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const from = draggedRowId || e.dataTransfer.getData('text/plain');
+                      if (from && from !== b.id) {
+                        onReorderBalloon(from, b.id);
+                      }
+                      setDraggedRowId(null);
+                      setDragOverRowId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedRowId(null);
+                      setDragOverRowId(null);
+                    }}
                     ref={(el) => {
                       if (el) rowRefs.current.set(b.id, el);
                       else rowRefs.current.delete(b.id);
                     }}
-                    onClick={() => onSelectBalloon(b.id)}
+                    onClick={(e) => onSelectBalloon(b.id, e.shiftKey)}
                     className={`transition-colors ${
                       isSelected
                         ? 'bg-blue-50/90 dark:bg-blue-950/35'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                    }`}
+                    } ${isDropTarget ? 'border-t-2 border-t-blue-600' : ''}`}
                   >
+                    <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                      <GripVertical className="w-3.5 h-3.5 mx-auto" />
+                    </td>
                     <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70">
                       <input
                         type="text"
@@ -425,7 +689,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         }}
                         onChange={(e) => onUpdateField(b.id, 'tooling', e.target.value)}
                         placeholder="CMM / Micrometer"
-                        aria-label="Designed or Qualified Tooling"
+                        aria-label="Tooling"
                         className={cellInputCls}
                       />
                     </td>
@@ -434,7 +698,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         type="text"
                         value={b.ncrNumber}
                         onChange={(e) => onUpdateField(b.id, 'ncrNumber', e.target.value)}
-                        aria-label="Nonconformance Number"
+                        aria-label="NCR Number"
                         className={monoCellInputCls}
                       />
                     </td>
@@ -454,19 +718,45 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         className={cellInputCls}
                       />
                     </td>
-                    <td className="p-1 text-center">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBalloon(b.id);
-                        }}
-                        className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                        title={`Delete balloon #${b.charNo}`}
-                        aria-label={`Delete balloon ${b.charNo}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="p-1">
+                      <div className="flex items-center justify-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddSubBalloon(b.id);
+                          }}
+                          className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
+                          title={`Add sub-balloon under #${b.charNo}`}
+                          aria-label={`Add sub-balloon under ${b.charNo}`}
+                        >
+                          <GitBranchPlus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInsertAfter(b.id);
+                          }}
+                          className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          title={`Insert row after #${b.charNo}`}
+                          aria-label={`Insert row after ${b.charNo}`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteBalloon(b.id);
+                          }}
+                          className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                          title={`Delete balloon #${b.charNo}`}
+                          aria-label={`Delete balloon ${b.charNo}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -474,23 +764,23 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
             </tbody>
           </table>
         ) : (
-          /* Shop Floor Inspection Sheet Table */
-          <table className="w-full border-collapse text-left min-w-[1040px]">
+          <table className="w-full border-collapse text-left min-w-[1100px]">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
               <tr className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <th className="py-2 px-1 w-7 text-center border-r border-slate-200/80 dark:border-slate-800" aria-label="Reorder" />
                 <th className="py-2 px-2 w-14 text-center border-r border-slate-200/80 dark:border-slate-800">
                   #
                 </th>
                 <th className="py-2 px-2 w-32 border-r border-slate-200/80 dark:border-slate-800">
                   Zone
                 </th>
-                <th className="py-2 px-2 w-14 text-center border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-12 text-center border-r border-slate-200/80 dark:border-slate-800">
                   Qty
                 </th>
                 <th className="py-2 px-2 w-24 border-r border-slate-200/80 dark:border-slate-800">
                   Type
                 </th>
-                <th className="py-2 px-2 min-w-[180px] border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 min-w-[170px] border-r border-slate-200/80 dark:border-slate-800">
                   Requirement
                 </th>
                 <th className="py-2 px-2 w-24 text-right border-r border-slate-200/80 dark:border-slate-800">
@@ -508,32 +798,65 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 <th className="py-2 px-2 w-24 text-right border-r border-slate-200/80 dark:border-slate-800">
                   Max
                 </th>
-                <th className="py-2 px-2 w-16 text-center border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-20 text-center border-r border-slate-200/80 dark:border-slate-800">
                   Units
                 </th>
-                <th className="py-2 px-2 w-36 border-r border-slate-200/80 dark:border-slate-800">
+                <th className="py-2 px-2 w-32 border-r border-slate-200/80 dark:border-slate-800">
                   Tooling
                 </th>
-                <th className="py-2 px-1.5 w-9 text-center" aria-label="Actions" />
+                <th className="py-2 px-1.5 w-16 text-center" aria-label="Actions" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
               {filteredBalloons.map((b) => {
-                const isSelected = b.id === selectedId;
+                const isSelected = selectedIdSet.has(b.id);
+                const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
+                const canConvertUnit = b.units === 'in' || b.units === 'mm';
                 return (
                   <tr
                     key={b.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedRowId(b.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', b.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (draggedRowId && draggedRowId !== b.id) {
+                        setDragOverRowId(b.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverRowId === b.id) setDragOverRowId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const from = draggedRowId || e.dataTransfer.getData('text/plain');
+                      if (from && from !== b.id) {
+                        onReorderBalloon(from, b.id);
+                      }
+                      setDraggedRowId(null);
+                      setDragOverRowId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedRowId(null);
+                      setDragOverRowId(null);
+                    }}
                     ref={(el) => {
                       if (el) rowRefs.current.set(b.id, el);
                       else rowRefs.current.delete(b.id);
                     }}
-                    onClick={() => onSelectBalloon(b.id)}
+                    onClick={(e) => onSelectBalloon(b.id, e.shiftKey)}
                     className={`transition-colors ${
                       isSelected
                         ? 'bg-blue-50/90 dark:bg-blue-950/35'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                    }`}
+                    } ${isDropTarget ? 'border-t-2 border-t-blue-600' : ''}`}
                   >
+                    <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70 cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                      <GripVertical className="w-3.5 h-3.5 mx-auto" />
+                    </td>
                     <td className="p-1 text-center border-r border-slate-200/60 dark:border-slate-800/70">
                       <input
                         type="text"
@@ -642,24 +965,40 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                       />
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
-                      <select
-                        value={b.units}
-                        onChange={(e) =>
-                          onUpdateField(b.id, 'units', e.target.value as DrawingUnit)
-                        }
-                        aria-label="Units"
-                        className={`${monoCellInputCls} text-center cursor-pointer`}
-                      >
-                        {UNIT_OPTIONS.map((u) => (
-                          <option
-                            key={u || 'empty'}
-                            value={u}
-                            className="bg-white dark:bg-slate-900"
+                      <div className="flex items-center gap-0.5">
+                        <select
+                          value={b.units}
+                          onChange={(e) =>
+                            onUpdateField(b.id, 'units', e.target.value as DrawingUnit)
+                          }
+                          aria-label="Units"
+                          className={`${monoCellInputCls} text-center cursor-pointer`}
+                        >
+                          {UNIT_OPTIONS.map((u) => (
+                            <option
+                              key={u || 'empty'}
+                              value={u}
+                              className="bg-white dark:bg-slate-900"
+                            >
+                              {u || '—'}
+                            </option>
+                          ))}
+                        </select>
+                        {canConvertUnit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onConvertRowUnits(b.id);
+                            }}
+                            className="inline-flex items-center justify-center w-5 h-5 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 shrink-0 cursor-pointer"
+                            title={`Convert row to ${b.units === 'in' ? 'mm' : 'in'} (×25.4)`}
+                            aria-label="Convert row units"
                           >
-                            {u || '—'}
-                          </option>
-                        ))}
-                      </select>
+                            <ArrowLeftRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="p-1 border-r border-slate-200/60 dark:border-slate-800/70">
                       <input
@@ -678,19 +1017,32 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                         className={cellInputCls}
                       />
                     </td>
-                    <td className="p-1 text-center">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBalloon(b.id);
-                        }}
-                        className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                        title={`Delete balloon #${b.charNo}`}
-                        aria-label={`Delete balloon ${b.charNo}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="p-1">
+                      <div className="flex items-center justify-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddSubBalloon(b.id);
+                          }}
+                          className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
+                          title={`Add sub-balloon under #${b.charNo}`}
+                        >
+                          <GitBranchPlus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteBalloon(b.id);
+                          }}
+                          className="inline-flex items-center justify-center w-6 h-6 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                          title={`Delete balloon #${b.charNo}`}
+                          aria-label={`Delete balloon ${b.charNo}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

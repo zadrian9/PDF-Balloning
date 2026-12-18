@@ -8,15 +8,19 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Maximize2,
   Moon,
   MousePointer2,
+  MoveHorizontal,
   PlusCircle,
+  Redo2,
   RefreshCw,
   Rows2,
   Save,
   ScanText,
   SlidersHorizontal,
   Sun,
+  Undo2,
   Upload,
   ZoomIn,
   ZoomOut,
@@ -37,10 +41,16 @@ interface ToolbarProps {
   onChangePage: (page: number) => void;
   zoom: number;
   onChangeZoom: (zoom: number) => void;
+  onFitWidth: () => void;
+  onFitPage: () => void;
   tool: ToolMode;
   onChangeTool: (tool: ToolMode) => void;
   ocrRotation: OcrRotation;
   onChangeOcrRotation: (rot: OcrRotation) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   splitOrientation: SplitOrientation;
   onToggleSplitOrientation: () => void;
   theme: ThemeMode;
@@ -69,10 +79,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onChangePage,
   zoom,
   onChangeZoom,
+  onFitWidth,
+  onFitPage,
   tool,
   onChangeTool,
   ocrRotation,
   onChangeOcrRotation,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   splitOrientation,
   onToggleSplitOrientation,
   theme,
@@ -120,9 +136,13 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     }
   };
 
+  const tolShortLabel =
+    tolerances.mode === 'iso-2768'
+      ? `ISO ${tolerances.isoLinearClass}${tolerances.isoGeoClass}`
+      : tolerances.units;
+
   return (
-    <header className="h-12 shrink-0 flex items-center justify-between gap-3 px-3 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800 select-none z-30">
-      {/* Hidden local file pickers */}
+    <header className="h-12 shrink-0 flex items-center justify-between gap-2 px-3 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800 select-none z-30">
       <input
         ref={openInputRef}
         type="file"
@@ -157,8 +177,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         }}
       />
 
-      {/* Left: Brand + Document Controls */}
-      <div className="flex items-center gap-2 min-w-0">
+      {/* Left: Brand + Document + Undo/Redo */}
+      <div className="flex items-center gap-1.5 min-w-0">
         <span className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 pr-2 border-r border-slate-200 dark:border-slate-800">
           PrintBalloon
         </span>
@@ -167,7 +187,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           type="button"
           onClick={() => openInputRef.current?.click()}
           className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          title="Open PDF drawing, raster image scan, or .balloon.json"
+          title="Open PDF drawing, raster scan, or .balloon.json"
         >
           <FolderOpen className="w-3.5 h-3.5" />
           <span>Open</span>
@@ -177,19 +197,42 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <button
             type="button"
             onClick={() => swapInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Load a revised PDF underneath existing balloons without losing characteristics"
+            className="inline-flex items-center gap-1.5 h-8 px-2 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Swap PDF revision underneath existing balloons"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Swap Rev</span>
+            <span className="hidden lg:inline">Swap Rev</span>
           </button>
         )}
 
-        <div className="hidden xl:flex items-center gap-1 pl-1">
+        <div className="flex items-center gap-0.5 pl-1 border-l border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={onUndo}
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 transition-colors shrink-0 cursor-pointer"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={onRedo}
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 transition-colors shrink-0 cursor-pointer"
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="hidden 2xl:flex items-center gap-0.5 pl-1 border-l border-slate-200 dark:border-slate-800">
           <button
             type="button"
             onClick={() => jsonInputRef.current?.click()}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
             title="Import .balloon.json project"
             aria-label="Import project JSON"
           >
@@ -199,7 +242,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             onClick={onSaveProjectJson}
             disabled={!hasDocument && balloonCount === 0}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             title="Save .balloon.json project"
             aria-label="Save project JSON"
           >
@@ -209,7 +252,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
         {fileName && (
           <span
-            className="hidden 2xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate max-w-[180px] pl-1"
+            className="hidden 2xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate max-w-[140px] pl-1"
             title={fileName}
           >
             {fileName}
@@ -217,9 +260,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         )}
       </div>
 
-      {/* Center: Tool Mode + OCR Rotation + Page & Zoom */}
-      <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar">
-        {/* Tool Segmented Bar */}
+      {/* Center: Tool Mode + OCR Rotation + Page + Zoom / Fit */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
         <div
           className="inline-flex items-center p-0.5 rounded-md bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 shrink-0"
           role="group"
@@ -233,7 +275,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
-            title="Select and drag balloons"
+            title="Select, multi-select marquee, drag, and resize boxes (V)"
           >
             <MousePointer2 className="w-3.5 h-3.5" />
             <span>Select</span>
@@ -246,7 +288,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
-            title="Click anywhere on print to place numbered balloon"
+            title="Click anywhere on print to place numbered balloon (B)"
           >
             <PlusCircle className="w-3.5 h-3.5" />
             <span>Balloon</span>
@@ -259,36 +301,40 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
-            title="Drag box around callout to extract vector text or local OCR"
+            title="Drag box around callout to extract vector text or local OCR (C)"
           >
             <ScanText className="w-3.5 h-3.5" />
             <span>Box Capture</span>
           </button>
         </div>
 
-        {/* OCR Rotation Selector */}
+        {/* OCR Rotation Selector (Auto / 0° / 90° / 270°) */}
         <div
           className="inline-flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0"
-          title="OCR orientation for scanned vertical or rotated text"
+          title="OCR orientation: Auto automatically compares 270° and 90° on tall vertical callouts"
         >
           <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
             OCR
           </span>
           <select
-            value={ocrRotation}
-            onChange={(e) => onChangeOcrRotation(Number(e.target.value) as OcrRotation)}
+            value={String(ocrRotation)}
+            onChange={(e) => {
+              const v = e.target.value;
+              onChangeOcrRotation(v === 'auto' ? 'auto' : (Number(v) as 0 | 90 | 270));
+            }}
             aria-label="OCR Rotation"
             className="h-7 px-1.5 text-xs font-mono tabular-nums rounded-md bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer"
           >
-            <option value={0}>0°</option>
-            <option value={90}>90°</option>
-            <option value={270}>270°</option>
+            <option value="auto">Auto</option>
+            <option value="0">0°</option>
+            <option value="90">90°</option>
+            <option value="270">270°</option>
           </select>
         </div>
 
         {/* Sheet Navigation */}
         {hasDocument && (
-          <div className="inline-flex items-center gap-1 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="inline-flex items-center gap-0.5 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0">
             <button
               type="button"
               onClick={() => onChangePage(Math.max(1, currentPage - 1))}
@@ -329,7 +375,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           </div>
         )}
 
-        {/* Zoom Controls */}
+        {/* Zoom + Fit Controls */}
         {hasDocument && (
           <div className="inline-flex items-center gap-0.5 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0">
             <button
@@ -358,6 +404,24 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={onFitWidth}
+              className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Fit to Width"
+              aria-label="Fit to Width"
+            >
+              <MoveHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onFitPage}
+              className="inline-flex items-center justify-center w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Fit to Page"
+              aria-label="Fit to Page"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
       </div>
@@ -368,12 +432,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           type="button"
           onClick={onOpenSettings}
           className="inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          title="Title-block tolerances, print units, zone grid, and balloon styling"
+          title="Title-block tolerances, ISO 2768, zone grid, and balloon styling"
         >
           <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Tolerances</span>
+          <span className="hidden xl:inline">Settings</span>
           <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            {tolerances.units}
+            {tolShortLabel}
           </span>
         </button>
 
@@ -405,7 +469,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
         </button>
 
-        {/* Primary Export Dropdown */}
         <div className="relative" ref={exportMenuRef}>
           <button
             type="button"
@@ -433,7 +496,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <div>
                   <div className="font-medium">Ballooned PDF (Vector)</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Stamps rings &amp; leaders onto original PDF
+                    Stamps shapes, arrows &amp; boxes onto PDF
                   </div>
                 </div>
               </button>
