@@ -64,9 +64,9 @@ const WORKFLOW_STEPS = [
   },
   {
     step: '3',
-    title: 'Inspect & Record Measurements',
+    title: 'Inspect, Bulk Edit & Record Measurements',
     detail:
-      'Switch between AS9102 Form 3 and Shop Sheet (1–10 sample columns) in the inspection table. Enable Gage Mode for USB calipers/micrometers (Enter advances and centers the next balloon), or click Import CMM CSV to merge CMM/Keyence/Mitutoyo exports by Characteristic No.',
+      'Switch between AS9102 Form 3 and Shop Sheet (1–10 sample columns) in the inspection table. Shift+Click rows (or click Select N in the filter bar) to bulk-update Designator, Tooling, or Delta Status in one undoable step. Enable Gage Mode for USB calipers/micrometers, or click Import CMM CSV to merge CMM/Keyence/Mitutoyo exports.',
   },
   {
     step: '4',
@@ -76,9 +76,9 @@ const WORKFLOW_STEPS = [
   },
   {
     step: '5',
-    title: 'Audit & Export FAIR Package',
+    title: 'Brand, Watermark, Audit & Export FAIR Package',
     detail:
-      'Click QA Check (or Export → Run FAIR Readiness Audit) to verify Forms 1–3, numbering, and NCR links before release. Export Full Inspection Package (.zip), Vector Ballooned PDF, 3-Tab AS9102 FAIR (.xlsx), Shop Sheet (.xlsx), or Printable PDF Report.',
+      'Add a local company logo, custom header stamp, or diagonal watermark (e.g. CONTROLLED COPY, ITAR / PROPRIETARY) in Settings. Click QA Check to verify Forms 1–3 before release, then export Full Inspection Package (.zip), Vector Ballooned PDF, 3-Tab AS9102 FAIR (.xlsx), Shop Sheet (.xlsx), or Printable PDF Report.',
   },
 ];
 

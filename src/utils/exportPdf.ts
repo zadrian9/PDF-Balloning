@@ -1,5 +1,5 @@
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
-import type { BalloonItem, BalloonStyle, RevisionCloud } from '../types';
+import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import type { BalloonItem, BalloonStyle, ExportBrandingConfig, RevisionCloud } from '../types';
 import {
   buildRevisionCloudPath,
   computeArrowheadWings,
@@ -86,21 +86,73 @@ function buildClosedSvgPath(points: Array<{ x: number; y: number }>): string {
   return segments.join(' ');
 }
 
+function drawPdfDiagonalWatermark(
+  page: PDFPage,
+  font: PDFFont,
+  branding?: ExportBrandingConfig
+): void {
+  if (!branding?.watermarkEnabled || !branding.watermarkApplyToBalloonedPdf) return;
+  const text = toWinAnsiSafeText(branding.watermarkText || '');
+  if (!text) return;
+
+  const { width: pageW, height: pageH } = page.getSize();
+  const rot = normalizeRotation(page.getRotation().angle);
+  const visualW = rot === 90 || rot === 270 ? pageH : pageW;
+  const visualH = rot === 90 || rot === 270 ? pageW : pageH;
+  const visualDiag = Math.hypot(visualW, visualH);
+
+  let fontSize = Math.max(18, Math.min(120, Math.min(visualW, visualH) * 0.11));
+  const unitWidth = font.widthOfTextAtSize(text, 1);
+  if (unitWidth > 0 && unitWidth * fontSize > visualDiag * 0.68) {
+    fontSize = Math.max(12, (visualDiag * 0.68) / unitWidth);
+  }
+
+  const textWidth = font.widthOfTextAtSize(text, fontSize);
+  const capHeight = fontSize * 0.72;
+  const center = normalizedToPdfPoint(0.5, 0.5, pageW, pageH, rot);
+  const thetaDeg = (rot + 35) % 360;
+  const rad = (thetaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const x = center.x - (textWidth / 2) * cos + (capHeight / 2) * sin;
+  const y = center.y - (textWidth / 2) * sin - (capHeight / 2) * cos;
+  const opacity = Math.max(0.05, Math.min(0.35, Number(branding.watermarkOpacity) || 0.14));
+
+  page.drawText(text, {
+    x,
+    y,
+    size: fontSize,
+    font,
+    color: parseHexToRgb(branding.watermarkColor || '#DC2626'),
+    opacity,
+    rotate: degrees(thetaDeg),
+  });
+}
+
 /**
  * Stamps true vector balloons (circle, hexagon, square, or flag), upright
  * centered numerals, perimeter-anchored or manual leader lines (with optional
- * vector arrowheads), optional capture boxes, and scalloped revision clouds
- * directly onto untouched PDF bytes.
+ * vector arrowheads), optional capture boxes, scalloped revision clouds,
+ * and optional rotation-aware diagonal watermarks directly onto untouched PDF bytes.
  */
 export async function exportBalloonedPdfBytes(
   originalPdfBytes: Uint8Array,
   balloons: BalloonItem[],
   style: BalloonStyle,
-  revisionClouds: RevisionCloud[] = []
+  revisionClouds: RevisionCloud[] = [],
+  exportBranding?: ExportBrandingConfig
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(originalPdfBytes.slice());
   const font = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const pages = pdfDoc.getPages();
+
+  // Optional diagonal watermark stamped first so vector balloons remain crisp on top
+  if (exportBranding?.watermarkEnabled && exportBranding.watermarkApplyToBalloonedPdf) {
+    for (const page of pages) {
+      drawPdfDiagonalWatermark(page, font, exportBranding);
+    }
+  }
 
   const defaultStrokeColor = parseHexToRgb(style.strokeColor);
   const fillColor = parseHexToRgb(style.fillColor);
@@ -365,7 +417,8 @@ export async function exportSingleSheetPdfBytes(
   pageNumber: number,
   balloons: BalloonItem[],
   style: BalloonStyle,
-  revisionClouds: RevisionCloud[] = []
+  revisionClouds: RevisionCloud[] = [],
+  exportBranding?: ExportBrandingConfig
 ): Promise<Uint8Array> {
   const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
   const pageCount = srcDoc.getPageCount();
@@ -383,7 +436,13 @@ export async function exportSingleSheetPdfBytes(
     .filter((c) => c.page === idx + 1)
     .map((c) => ({ ...c, page: 1 }));
 
-  return exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style, sheetClouds);
+  return exportBalloonedPdfBytes(
+    singleBaseBytes,
+    sheetBalloons,
+    style,
+    sheetClouds,
+    exportBranding
+  );
 }
 
 /**
@@ -395,7 +454,8 @@ export async function exportPerSheetPdfFiles(
   balloons: BalloonItem[],
   style: BalloonStyle,
   stem: string,
-  revisionClouds: RevisionCloud[] = []
+  revisionClouds: RevisionCloud[] = [],
+  exportBranding?: ExportBrandingConfig
 ): Promise<Array<{ pageNumber: number; fileName: string; bytes: Uint8Array }>> {
   const srcDoc = await PDFDocument.load(originalPdfBytes.slice());
   const pageCount = srcDoc.getPageCount();
@@ -413,7 +473,13 @@ export async function exportPerSheetPdfFiles(
     const sheetClouds = revisionClouds
       .filter((c) => c.page === p)
       .map((c) => ({ ...c, page: 1 }));
-    const stamped = await exportBalloonedPdfBytes(singleBaseBytes, sheetBalloons, style, sheetClouds);
+    const stamped = await exportBalloonedPdfBytes(
+      singleBaseBytes,
+      sheetBalloons,
+      style,
+      sheetClouds,
+      exportBranding
+    );
     const label = String(p).padStart(padDigits, '0');
     results.push({
       pageNumber: p,

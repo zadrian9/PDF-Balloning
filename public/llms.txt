@@ -17,10 +17,12 @@ When PrintBalloon is open in a browser, AI browser agents can drive the workspac
 - `window.printBalloon.parseCallout(callout, overrides?)` — Parse a dimensional callout (`Ø25 H7`, `4X Ø.250 +.002/-.001`, `12,5 ±0,1`, `[25.00]`, `R.030 MAX`) into structured nominal, tolerances, min/max, feature type, and units.
 - `window.printBalloon.addBalloon({ x, y, page?, requirement?, designator?, tooling?, results?, comments? })` — Place and parse a new characteristic balloon.
 - `window.printBalloon.updateBalloon(idOrCharNo, patch)` — Update fields on an existing characteristic by `id` or `charNo` (e.g. `"5"` or `"5.1"`).
+- `window.printBalloon.bulkUpdateBalloons(idsOrCharNos, patch)` — Bulk-update `designator`, `tooling`, and/or `deltaStatus` across multiple characteristics in a single undoable action.
 - `window.printBalloon.recordMeasurement(idOrCharNo, value, sampleIdx?)` — Record a measured reading into Form 3 `results` / Shop `measuredValues[sampleIdx]`.
 - `window.printBalloon.importCmmCsv(csvText)` — Match and merge CMM/gage CSV/TSV rows by Characteristic No.
 - `window.printBalloon.runReadinessAudit()` — Run the AS9102 Rev C pre-export readiness check and return score %, blockers, and warnings.
 - `window.printBalloon.setFairHeader(patch)` / `window.printBalloon.setFairForm1(patch)` — Update AS9102 accountability metadata.
+- `window.printBalloon.setExportBranding(patch)` — Configure local PDF report company logo, custom header stamp, and diagonal watermarks (`watermarkEnabled`, `watermarkText`, `watermarkColor`, `watermarkOpacity`, `watermarkApplyToBalloonedPdf`, `watermarkApplyToFairReport`).
 - `window.printBalloon.importProjectJson(jsonString)` / `window.printBalloon.exportProjectJson()` — Load or export a full `.balloon.json` payload.
 - `window.printBalloon.rotateCurrentSheet(90 | -90)` — Rotate the active PDF sheet and all annotations on that sheet in sync.
 - `window.printBalloon.exportAs9102()` / `exportShopSheet()` / `exportPdfReport()` / `exportBalloonedPdf()` / `exportFullPackageZip()` — Trigger local file downloads.

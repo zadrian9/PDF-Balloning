@@ -15,7 +15,9 @@ import {
   type BalloonSource,
   type BalloonStyle,
   type BalloonStylePreset,
+  type BulkBalloonPatch,
   type DistributionKind,
+  type ExportBrandingConfig,
   type FairForm1Data,
   type FairForm2Data,
   type FairHeader,
@@ -65,8 +67,11 @@ import {
   clearAllSessionsFromIndexedDb,
   deleteSessionFromIndexedDb,
   listRecentSessions,
+  loadSavedExportBranding,
   loadSessionFromIndexedDb,
   parseProjectJson,
+  sanitizeExportBranding,
+  saveExportBrandingToStorage,
   saveSessionToIndexedDb,
 } from './persistence';
 import {
@@ -186,9 +191,18 @@ export function useProjectStore() {
   const [tolerances, setTolerances] = useState<ToleranceDefaults>(DEFAULT_TOLERANCES);
   const [zoneGrid, setZoneGrid] = useState<ZoneGridConfig>(DEFAULT_ZONE_GRID);
   const [balloonStyle, setBalloonStyle] = useState<BalloonStyle>(DEFAULT_BALLOON_STYLE);
+  const [exportBranding, setExportBrandingState] = useState<ExportBrandingConfig>(() =>
+    loadSavedExportBranding()
+  );
   const [numbering, setNumbering] = useState<NumberingConfig>(DEFAULT_NUMBERING_CONFIG);
   const [balloons, setBalloons] = useState<BalloonItem[]>([]);
   const [revisionClouds, setRevisionClouds] = useState<RevisionCloud[]>([]);
+
+  const setExportBranding = useCallback((next: ExportBrandingConfig) => {
+    const clean = sanitizeExportBranding(next);
+    setExportBrandingState(clean);
+    saveExportBrandingToStorage(clean);
+  }, []);
 
   // Undo / Redo History (80 steps)
   const pastRef = useRef<HistorySnapshot[]>([]);
@@ -289,6 +303,7 @@ export function useProjectStore() {
             tolerances,
             zoneGrid,
             balloonStyle,
+            exportBranding,
             numbering,
             balloons,
             revisionClouds,
@@ -313,6 +328,7 @@ export function useProjectStore() {
       tolerances,
       zoneGrid,
       balloonStyle,
+      exportBranding,
       numbering,
       balloons,
       revisionClouds,
@@ -554,6 +570,9 @@ export function useProjectStore() {
           setTolerances(project.tolerances);
           setZoneGrid(project.zoneGrid);
           setBalloonStyle(project.balloonStyle);
+          if (project.exportBranding) {
+            setExportBranding(project.exportBranding);
+          }
           setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
           setBalloons(project.balloons);
           setRevisionClouds(project.revisionClouds ?? []);
@@ -655,6 +674,9 @@ export function useProjectStore() {
         setTolerances(rec.project.tolerances);
         setZoneGrid(rec.project.zoneGrid);
         setBalloonStyle({ ...DEFAULT_BALLOON_STYLE, ...rec.project.balloonStyle });
+        if (rec.project.exportBranding) {
+          setExportBranding(rec.project.exportBranding);
+        }
         setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(rec.project.numbering ?? {}) });
         setBalloons(rec.project.balloons);
         setRevisionClouds(rec.project.revisionClouds ?? []);
@@ -703,6 +725,9 @@ export function useProjectStore() {
       setTolerances(project.tolerances);
       setZoneGrid(project.zoneGrid);
       setBalloonStyle(project.balloonStyle);
+      if (project.exportBranding) {
+        setExportBranding(project.exportBranding);
+      }
       setNumbering({ ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) });
       setBalloons(project.balloons);
       setRevisionClouds(project.revisionClouds ?? []);
@@ -902,6 +927,7 @@ export function useProjectStore() {
         measuredValues,
       };
 
+      balloonsRef.current = [...balloonsRef.current, item];
       setBalloons((prev) => [...prev, item]);
       setSelectedCloudId(null);
       setSelectedIds([id]);
@@ -1776,6 +1802,39 @@ export function useProjectStore() {
     [currentPage, isLoadingDoc, notify, originalPdfBytes, pdfDoc, zoneGrid]
   );
 
+  const bulkUpdateBalloons = useCallback(
+    (ids: string[], patch: BulkBalloonPatch) => {
+      if (ids.length === 0) return;
+      const hasChanges =
+        patch.designator !== undefined ||
+        patch.tooling !== undefined ||
+        patch.deltaStatus !== undefined ||
+        patch.comments !== undefined;
+      if (!hasChanges) return;
+
+      const idSet = new Set(ids);
+      let count = 0;
+      pushHistorySnapshot();
+      setBalloons((prev) =>
+        prev.map((b) => {
+          if (!idSet.has(b.id)) return b;
+          count++;
+          return {
+            ...b,
+            ...(patch.designator !== undefined ? { designator: patch.designator } : {}),
+            ...(patch.tooling !== undefined ? { tooling: patch.tooling } : {}),
+            ...(patch.deltaStatus !== undefined ? { deltaStatus: patch.deltaStatus } : {}),
+            ...(patch.comments !== undefined ? { comments: patch.comments } : {}),
+          };
+        })
+      );
+      if (count > 0) {
+        notify(`Updated ${count} selected characteristic${count === 1 ? '' : 's'}.`, 'success');
+      }
+    },
+    [notify, pushHistorySnapshot]
+  );
+
   return {
     // Document
     originalPdfBytes,
@@ -1825,6 +1884,8 @@ export function useProjectStore() {
     setZoneGrid,
     balloonStyle,
     setBalloonStyle,
+    exportBranding,
+    setExportBranding,
     stylePresets: allStylePresets,
     customStylePresets,
     saveCurrentStyleAsPreset,
@@ -1904,6 +1965,7 @@ export function useProjectStore() {
     reparseBalloonRequirement,
     updateBalloonField,
     updateBalloonMeasuredValue,
+    bulkUpdateBalloons,
     deleteBalloon,
     deleteBalloons,
     renumberBalloons,

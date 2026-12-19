@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, Download, Trash2, Upload, X } from 'lucide-react';
+import { BookmarkPlus, Download, ImagePlus, Stamp, Trash2, Upload, X } from 'lucide-react';
 import {
   INCH_DECIMAL_DEFAULTS,
   MM_DECIMAL_DEFAULTS,
   type AutoDetectMode,
   type BalloonStyle,
   type BalloonStylePreset,
+  type ExportBrandingConfig,
   type Iso2768GeoClass,
   type Iso2768LinearClass,
   type PrintUnitMode,
@@ -25,6 +26,8 @@ interface SettingsModalProps {
   onSetUnitPreference: (pref: PrintUnitMode) => void;
   balloonStyle: BalloonStyle;
   onChangeBalloonStyle: (next: BalloonStyle) => void;
+  exportBranding: ExportBrandingConfig;
+  onChangeExportBranding: (next: ExportBrandingConfig) => void;
   stylePresets: BalloonStylePreset[];
   onSaveStylePreset: (name: string) => void;
   onDeleteStylePreset: (id: string) => void;
@@ -93,6 +96,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetUnitPreference,
   balloonStyle,
   onChangeBalloonStyle,
+  exportBranding,
+  onChangeExportBranding,
   stylePresets,
   onSaveStylePreset,
   onDeleteStylePreset,
@@ -107,6 +112,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [rowsInput, setRowsInput] = useState(zoneGrid.rows.join(', '));
   const [presetNameInput, setPresetNameInput] = useState('');
   const presetFileRef = useRef<HTMLInputElement>(null);
+  const logoFileRef = useRef<HTMLInputElement>(null);
+
+  const handleLogoFileUpload = async (file: File) => {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        const maxW = 360;
+        const maxH = 120;
+        const scale = Math.min(1, maxW / Math.max(1, bitmap.width), maxH / Math.max(1, bitmap.height));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable.');
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        const pngDataUrl = canvas.toDataURL('image/png');
+        onChangeExportBranding({ ...exportBranding, companyLogoDataUrl: pngDataUrl });
+        onNotify(`Loaded company logo "${file.name}" (${w}×${h}px, stored locally).`, 'success');
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      onNotify('Could not read logo image. Please select a valid PNG, JPEG, or WebP file.', 'error');
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -788,6 +820,260 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </button>
               ))}
+            </div>
+          </section>
+
+          <hr className="border-slate-200 dark:border-slate-800" />
+
+          {/* 5. Export Branding (Company Logo, Header Stamp & Custom Watermark) */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Stamp className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <h3 className="font-semibold text-slate-900 dark:text-slate-100">
+                  PDF Report Branding &amp; Custom Watermark
+                </h3>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                100% local · Saved in browser &amp; project JSON
+              </span>
+            </div>
+
+            <input
+              ref={logoFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleLogoFileUpload(f);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Company Logo */}
+              <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                    Company Logo (FAIR PDF Report)
+                  </span>
+                  {exportBranding.companyLogoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeExportBranding({ ...exportBranding, companyLogoDataUrl: '' })
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+
+                {exportBranding.companyLogoDataUrl ? (
+                  <div className="flex items-center gap-3">
+                    <div className="h-11 px-2 flex items-center justify-center rounded bg-white border border-slate-200 dark:border-slate-700 overflow-hidden">
+                      <img
+                        src={exportBranding.companyLogoDataUrl}
+                        alt="Company logo preview"
+                        className="max-h-9 max-w-[140px] object-contain"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => logoFileRef.current?.click()}
+                      className="h-7 px-2.5 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Replace…
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => logoFileRef.current?.click()}
+                    className="w-full h-11 flex items-center justify-center gap-2 rounded border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>Upload PNG / JPG Logo…</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Header Stamp Note */}
+              <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+                <label className="block space-y-1">
+                  <span className="block text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                    Custom Report Header Stamp
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={exportBranding.headerNote}
+                    onChange={(e) =>
+                      onChangeExportBranding({ ...exportBranding, headerNote: e.target.value })
+                    }
+                    placeholder="e.g. AS9100D CERTIFIED • CAGE 1A2B3"
+                    className="w-full h-8 px-2.5 text-xs rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
+                  />
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  Printed beneath the title bar on the Printable FAIR &amp; Shop PDF Report.
+                </p>
+              </div>
+            </div>
+
+            {/* Watermark Controls */}
+            <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={exportBranding.watermarkEnabled}
+                    onChange={(e) =>
+                      onChangeExportBranding({
+                        ...exportBranding,
+                        watermarkEnabled: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>Stamp Diagonal Watermark on Exported PDFs</span>
+                </label>
+                {exportBranding.watermarkEnabled && exportBranding.watermarkText.trim() && (
+                  <span
+                    className="px-2 py-0.5 rounded font-mono text-[10px] font-bold tracking-wider border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    style={{
+                      color: exportBranding.watermarkColor,
+                      opacity: Math.max(0.45, exportBranding.watermarkOpacity * 2.4),
+                    }}
+                  >
+                    {exportBranding.watermarkText}
+                  </span>
+                )}
+              </div>
+
+              {exportBranding.watermarkEnabled && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      'CONTROLLED COPY',
+                      'PRELIMINARY',
+                      'FOR REFERENCE ONLY',
+                      'ITAR / PROPRIETARY',
+                      'APPROVED FAIR',
+                    ].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          onChangeExportBranding({ ...exportBranding, watermarkText: preset })
+                        }
+                        className={`h-6 px-2 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                          exportBranding.watermarkText === preset
+                            ? 'bg-slate-900 dark:bg-blue-600 text-white border-slate-900 dark:border-blue-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <label className="sm:col-span-6 space-y-1">
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Watermark Text
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={exportBranding.watermarkText}
+                        onChange={(e) =>
+                          onChangeExportBranding({
+                            ...exportBranding,
+                            watermarkText: e.target.value,
+                          })
+                        }
+                        placeholder="Enter custom watermark text…"
+                        className="w-full h-7 px-2 font-mono text-xs rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-600"
+                      />
+                    </label>
+
+                    <label className="sm:col-span-2 space-y-1">
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        Color
+                      </span>
+                      <input
+                        type="color"
+                        value={exportBranding.watermarkColor}
+                        onChange={(e) =>
+                          onChangeExportBranding({
+                            ...exportBranding,
+                            watermarkColor: e.target.value,
+                          })
+                        }
+                        className="w-full h-7 p-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                      />
+                    </label>
+
+                    <label className="sm:col-span-4 space-y-1">
+                      <span className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Opacity</span>
+                        <span className="font-mono tabular-nums">
+                          {Math.round(exportBranding.watermarkOpacity * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={35}
+                        step={1}
+                        value={Math.round(exportBranding.watermarkOpacity * 100)}
+                        onChange={(e) =>
+                          onChangeExportBranding({
+                            ...exportBranding,
+                            watermarkOpacity: Number(e.target.value) / 100,
+                          })
+                        }
+                        className="w-full accent-blue-600 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 dark:text-slate-300">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={exportBranding.watermarkApplyToBalloonedPdf}
+                        onChange={(e) =>
+                          onChangeExportBranding({
+                            ...exportBranding,
+                            watermarkApplyToBalloonedPdf: e.target.checked,
+                          })
+                        }
+                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                      />
+                      <span>Apply to Ballooned Drawing PDFs</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={exportBranding.watermarkApplyToFairReport}
+                        onChange={(e) =>
+                          onChangeExportBranding({
+                            ...exportBranding,
+                            watermarkApplyToFairReport: e.target.checked,
+                          })
+                        }
+                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                      />
+                      <span>Apply to Printable FAIR PDF Report</span>
+                    </label>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>

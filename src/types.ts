@@ -270,6 +270,24 @@ export interface RevisionCloud {
   color: string; // Hex stroke color (default amber/red)
 }
 
+export interface ExportBrandingConfig {
+  companyLogoDataUrl: string; // Optional local PNG/JPEG base64 data URL (never leaves browser)
+  headerNote: string; // Optional company header/stamp text on PDF FAIR report
+  watermarkEnabled: boolean;
+  watermarkText: string; // Diagonal watermark text (e.g. "CONTROLLED COPY", "PRELIMINARY")
+  watermarkOpacity: number; // 0.04..0.35
+  watermarkColor: string; // Hex color (default '#DC2626')
+  watermarkApplyToBalloonedPdf: boolean;
+  watermarkApplyToFairReport: boolean;
+}
+
+export interface BulkBalloonPatch {
+  designator?: CharDesignator;
+  tooling?: string;
+  deltaStatus?: BalloonDeltaStatus;
+  comments?: string;
+}
+
 export interface ProjectFileV1 {
   version: 1;
   savedAt: string;
@@ -281,6 +299,7 @@ export interface ProjectFileV1 {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  exportBranding?: ExportBrandingConfig;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
   revisionClouds?: RevisionCloud[];
@@ -354,6 +373,17 @@ export const DEFAULT_BALLOON_STYLE: BalloonStyle = {
 export const DEFAULT_NUMBERING_CONFIG: NumberingConfig = {
   subNumberStyle: 'decimal',
   freezeNumbering: true,
+};
+
+export const DEFAULT_EXPORT_BRANDING: ExportBrandingConfig = {
+  companyLogoDataUrl: '',
+  headerNote: '',
+  watermarkEnabled: false,
+  watermarkText: 'CONTROLLED COPY',
+  watermarkOpacity: 0.12,
+  watermarkColor: '#DC2626',
+  watermarkApplyToBalloonedPdf: true,
+  watermarkApplyToFairReport: true,
 };
 
 export const DEFAULT_FAIR_HEADER: FairHeader = {

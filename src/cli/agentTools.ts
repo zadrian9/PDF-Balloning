@@ -1,6 +1,7 @@
 import { parseProjectJson, serializeProjectJson } from '../state/persistence';
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_EXPORT_BRANDING,
   DEFAULT_FAIR_FORM_1,
   DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
@@ -137,6 +138,7 @@ export function createProjectTemplateTool(input: CreateProjectTemplateInput): {
     zoneGrid: DEFAULT_ZONE_GRID,
     balloonStyle: DEFAULT_BALLOON_STYLE,
     numbering: DEFAULT_NUMBERING_CONFIG,
+    exportBranding: DEFAULT_EXPORT_BRANDING,
     balloons,
     revisionClouds: [],
   });
@@ -200,6 +202,7 @@ export function importCmmIntoProjectTool(
     zoneGrid: project.zoneGrid,
     balloonStyle: project.balloonStyle,
     numbering: { ...DEFAULT_NUMBERING_CONFIG, ...(project.numbering ?? {}) },
+    exportBranding: project.exportBranding,
     balloons: summary.updatedBalloons,
     revisionClouds: project.revisionClouds ?? [],
   });
@@ -260,6 +263,7 @@ export async function exportFairArtifactTool(
       tolerances: project.tolerances,
       shopTemplate,
       fileName: project.fileName,
+      exportBranding: project.exportBranding,
     });
     return {
       bytes,

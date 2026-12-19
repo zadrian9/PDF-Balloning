@@ -3,6 +3,7 @@ import { serializeProjectJson } from '../state/persistence';
 import type {
   BalloonItem,
   BalloonStyle,
+  ExportBrandingConfig,
   FairForm1Data,
   FairForm2Data,
   FairHeader,
@@ -34,6 +35,7 @@ export interface FullPackageExportInput {
   numbering: NumberingConfig;
   balloons: BalloonItem[];
   revisionClouds?: RevisionCloud[];
+  exportBranding?: ExportBrandingConfig;
 }
 
 /**
@@ -45,14 +47,16 @@ export async function generatePerSheetPdfZip(
   balloons: BalloonItem[],
   style: BalloonStyle,
   stem: string,
-  revisionClouds: RevisionCloud[] = []
+  revisionClouds: RevisionCloud[] = [],
+  exportBranding?: ExportBrandingConfig
 ): Promise<Uint8Array> {
   const sheets = await exportPerSheetPdfFiles(
     originalPdfBytes,
     balloons,
     style,
     stem,
-    revisionClouds
+    revisionClouds,
+    exportBranding
   );
   const zip = new JSZip();
   for (const sheet of sheets) {
@@ -88,6 +92,7 @@ export async function generateFullInspectionPackageZip(
     numbering,
     balloons,
     revisionClouds = [],
+    exportBranding,
   } = input;
 
   const zip = new JSZip();
@@ -97,7 +102,8 @@ export async function generateFullInspectionPackageZip(
       originalPdfBytes,
       balloons,
       balloonStyle,
-      revisionClouds
+      revisionClouds,
+      exportBranding
     );
     zip.file(`${stem}_ballooned_all_sheets.pdf`, fullPdf);
 
@@ -106,7 +112,8 @@ export async function generateFullInspectionPackageZip(
       balloons,
       balloonStyle,
       stem,
-      revisionClouds
+      revisionClouds,
+      exportBranding
     );
     const sheetsFolder = zip.folder('sheets');
     if (sheetsFolder) {
@@ -136,6 +143,7 @@ export async function generateFullInspectionPackageZip(
     tolerances,
     shopTemplate,
     fileName,
+    exportBranding,
   });
   zip.file(`${stem}_Inspection_Report.pdf`, reportPdf);
 
@@ -152,6 +160,7 @@ export async function generateFullInspectionPackageZip(
     zoneGrid,
     balloonStyle,
     numbering,
+    exportBranding,
     balloons,
     revisionClouds,
   });

@@ -34,16 +34,18 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 - **Title-Block Auto-Extractor:** Reads Part Number, Part Name, Drawing Number, Revision, Material, and Finish/Special Process from vector PDF title blocks to pre-fill AS9102 Form 1 & Form 2.
 
 ### Shop-Floor Inspection & QA Readiness
-- **Dual-Mode Table:** Switch between **AS9102 Form 3** (Fields 1–12) and a customizable **Shop Sheet** (`N = 1, 3, 5, 10` samples) with live `PASS`/`FAIL` badges, out-of-tolerance highlighting, and a Quality Summary filter bar (`All`, `Unmeasured`, `Failed`, `Critical/Key`, `Delta`).
+- **Dual-Mode Table & Multi-Row Bulk Edit:** Switch between **AS9102 Form 3** (Fields 1–12) and a customizable **Shop Sheet** (`N = 1, 3, 5, 10` samples) with live `PASS`/`FAIL` badges, out-of-tolerance highlighting, Quality Summary filter chips (`All`, `Unmeasured`, `Failed`, `Critical/Key`, `Delta`), and a contextual **Bulk Edit Bar** (`Shift+Click` or `Select N` filtered rows) to update Designator, Tooling, or Delta Status across multiple characteristics in one undoable step.
 - **USB Digital Gage / Rapid Inspection Mode:** Toggle **Gage Mode** to stream readings from keyboard-wedge calipers or micrometers—pressing `Enter` (`Shift+Enter` for previous) advances to the next measurement cell and automatically centers the next balloon on the print.
 - **CMM / Gage CSV Import:** Import CSV/TSV inspection exports (CMM, Keyence, Mitutoyo) matched by Characteristic Number directly into Form 3 and Shop sample columns.
 - **Pre-Export FAIR Readiness Audit:** Checks Form 1–2 completeness, Partial FAI justification, duplicate/blank/skipped balloon numbers, `FAIL` readings missing NCR #, unmeasured Critical/Key/Safety characteristics, and Form 1 Field 19 conflicts with click-to-jump navigation.
 
-### Exports (100% Local)
-- **Ballooned Vector PDF:** Rotation-aware (`0°/90°/180°/270°`) vector stamping of balloons, leaders, capture boxes, and revision clouds (all sheets, current sheet only, or per-sheet `.zip`).
+### Exports, Branding & Custom Watermarks (100% Local)
+- **Company Logo & Custom Header Stamp:** Upload a local PNG/JPEG/WebP company logo (downscaled locally in-browser) and add a custom document-control header note in **Settings** to brand your printable FAIR PDF reports.
+- **Customizable Diagonal Watermarks:** Configure watermark text (presets like `CONTROLLED COPY`, `PRELIMINARY`, `FOR REFERENCE ONLY`, `ITAR / PROPRIETARY`, `APPROVED FAIR`, or any custom label), color, opacity (`5%–35%`), and independent toggles for **Ballooned Drawing PDFs** (rotation-aware across `0°/90°/180°/270°`) and **Printable FAIR PDF Reports**.
+- **Ballooned Vector PDF:** Rotation-aware (`0°/90°/180°/270°`) vector stamping of balloons, leaders, capture boxes, revision clouds, and optional diagonal watermarks (all sheets, current sheet only, or per-sheet `.zip`).
 - **AS9102 Rev C FAIR Workbook (`.xlsx`):** Full 3-tab workbook (**Form 1**, **Form 2**, **Form 3**) with formula-synced header fields and Delta FAIR formatting.
 - **Shop Inspection Sheet (`.xlsx`):** Customizable template with live Excel `PASS`/`FAIL` formulas and out-of-tolerance conditional formatting.
-- **Printable FAIR & Shop Report (`.pdf`):** Multi-page landscape Letter vector PDF report covering Forms 1–3 with PASS/FAIL badges and sign-off blocks.
+- **Printable FAIR & Shop Report (`.pdf`):** Multi-page landscape Letter vector PDF report covering Forms 1–3 with optional company logo, custom header stamp, diagonal watermark, PASS/FAIL badges, and sign-off blocks.
 - **Full Inspection Package (`.zip`):** Bundles all-sheets & per-sheet ballooned PDFs, printable PDF report, AS9102 FAIR `.xlsx`, Shop Sheet `.xlsx`, CSV, and `.balloon.json` in one click.
 
 ---
@@ -63,13 +65,13 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 | `Enter` / `Shift + Enter` | Advance / step back in measurement cells (auto-centers in Gage Mode) |
 | `Ctrl/Cmd + Wheel` | Cursor-centered zoom |
 | `Space + Drag` | Pan viewport (or middle-click drag) |
-| `?` | Open in-app shortcuts reference |
+| `?` | Open in-app **Help & Reference** (General Use, Keyboard Shortcuts, AI Agents) |
 
 ---
 
 ## AI Agent & Automation Support (100% Local)
 
-PrintBalloon supports both browser-based and terminal/desktop AI agents without compromising air-gapped print privacy:
+PrintBalloon supports both browser-based and terminal/desktop AI agents without compromising air-gapped print privacy (copy-ready setup snippets are also available in-app under **`?` → AI Agents**):
 
 - **Machine-Readable Docs & Schema:** Served directly at `./llms.txt` and `./balloon-project.schema.json` (Draft 2020-12 JSON Schema for `.balloon.json`).
 - **In-Browser Agent API & WebMCP:** Exposes `window.printBalloon` and registers W3C **WebMCP** tools (`navigator.modelContext`) so browser agents can inspect state, parse ASME/ISO 2768/ISO 286 callouts, add/edit balloons, record measurements, import CMM CSVs, run FAIR readiness audits, and trigger local exports.

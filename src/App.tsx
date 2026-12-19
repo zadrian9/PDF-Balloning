@@ -194,7 +194,8 @@ export default function App() {
         store.originalPdfBytes,
         store.balloons,
         store.balloonStyle,
-        store.revisionClouds
+        store.revisionClouds,
+        store.exportBranding
       );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const blob = new Blob([new Uint8Array(stamped)], { type: 'application/pdf' });
@@ -219,7 +220,8 @@ export default function App() {
         store.currentPage,
         store.balloons,
         store.balloonStyle,
-        store.revisionClouds
+        store.revisionClouds,
+        store.exportBranding
       );
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const sheetTag = String(store.currentPage).padStart(2, '0');
@@ -246,7 +248,8 @@ export default function App() {
         store.balloons,
         store.balloonStyle,
         stem,
-        store.revisionClouds
+        store.revisionClouds,
+        store.exportBranding
       );
       const blob = new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' });
       triggerFileDownload(blob, `${stem}_per_sheet_PDFs.zip`);
@@ -277,6 +280,7 @@ export default function App() {
         zoneGrid: store.zoneGrid,
         balloonStyle: store.balloonStyle,
         numbering: store.numbering,
+        exportBranding: store.exportBranding,
         balloons: store.balloons,
         revisionClouds: store.revisionClouds,
       });
@@ -355,6 +359,7 @@ export default function App() {
         tolerances: store.tolerances,
         shopTemplate: store.shopTemplate,
         fileName: store.fileName,
+        exportBranding: store.exportBranding,
       });
       const stem = safeExportStem(store.fairHeader.partNumber, store.fileName);
       const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
@@ -389,6 +394,7 @@ export default function App() {
       zoneGrid: store.zoneGrid,
       balloonStyle: store.balloonStyle,
       numbering: store.numbering,
+      exportBranding: store.exportBranding,
       balloons: store.balloons,
       revisionClouds: store.revisionClouds,
     });
@@ -411,6 +417,7 @@ export default function App() {
       zoneGrid: store.zoneGrid,
       balloonStyle: store.balloonStyle,
       numbering: store.numbering,
+      exportBranding: store.exportBranding,
       balloons: store.balloons,
       revisionClouds: store.revisionClouds,
       selectedIds: store.selectedIds,
@@ -422,6 +429,8 @@ export default function App() {
     deleteBalloon: store.deleteBalloon,
     importCmmCsvText: store.importCmmCsvText,
     renumberBalloons: store.renumberBalloons,
+    bulkUpdateBalloons: store.bulkUpdateBalloons,
+    setExportBranding: store.setExportBranding,
     patchFairHeader: store.patchFairHeader,
     setFairForm1: store.setFairForm1,
     loadProjectJsonText: store.loadProjectJsonText,
@@ -619,6 +628,9 @@ export default function App() {
                 canvasHandleRef.current?.focusBalloon(id);
               }
             }}
+            onSetSelection={store.setSelectedIds}
+            onBulkUpdate={store.bulkUpdateBalloons}
+            onDeleteBalloons={store.deleteBalloons}
             onUpdateField={store.updateBalloonField}
             onUpdateMeasuredValue={store.updateBalloonMeasuredValue}
             onReparseRequirement={store.reparseBalloonRequirement}
@@ -653,6 +665,8 @@ export default function App() {
         onChangeAutoDetectMode={store.setAutoDetectMode}
         zoneGrid={store.zoneGrid}
         onChangeZoneGrid={store.setZoneGrid}
+        exportBranding={store.exportBranding}
+        onChangeExportBranding={store.setExportBranding}
         onNotify={store.notify}
       />
 

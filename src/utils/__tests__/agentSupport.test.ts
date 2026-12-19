@@ -9,9 +9,11 @@ import {
   importCmmIntoProjectTool,
   parseCalloutTool,
 } from '../../cli/agentTools';
-import { handleMcpRequest, MCP_TOOLS } from '../../cli/printballoon-mcp';
+import { handleMcpRequest, MCP_TOOLS, resolveSafeMcpPath } from '../../cli/printballoon-mcp';
+import { serializeProjectJson } from '../../state/persistence';
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_EXPORT_BRANDING,
   DEFAULT_FAIR_FORM_1,
   DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
@@ -34,11 +36,48 @@ describe('AI Agent Support (#2): Machine-Readable llms.txt & JSON Schema', () =>
     };
     expect(schema.$schema).toContain('2020-12');
     expect(schema.required).toEqual(
-      expect.arrayContaining(['schemaVersion', 'fileName', 'fairHeader', 'balloons'])
+      expect.arrayContaining(['version', 'fileName', 'fairHeader', 'balloons'])
     );
     expect(schema.properties).toHaveProperty('fairForm1');
     expect(schema.properties).toHaveProperty('fairForm2');
+    expect(schema.properties).toHaveProperty('exportBranding');
     expect(schema.properties).toHaveProperty('revisionClouds');
+
+    // Verify a live serialized project satisfies all top-level and nested required schema keys
+    const livePayload = JSON.parse(
+      serializeProjectJson({
+        fileName: 'part.pdf',
+        fairHeader: DEFAULT_FAIR_HEADER,
+        fairForm1: DEFAULT_FAIR_FORM_1,
+        fairForm2: DEFAULT_FAIR_FORM_2,
+        shopTemplate: DEFAULT_SHOP_TEMPLATE,
+        tolerances: DEFAULT_TOLERANCES,
+        zoneGrid: DEFAULT_ZONE_GRID,
+        balloonStyle: DEFAULT_BALLOON_STYLE,
+        numbering: DEFAULT_NUMBERING_CONFIG,
+        exportBranding: DEFAULT_EXPORT_BRANDING,
+        balloons: [],
+        revisionClouds: [],
+      })
+    ) as Record<string, Record<string, unknown>>;
+
+    for (const key of schema.required) {
+      expect(livePayload).toHaveProperty(key);
+    }
+    const nestedSchemas = schema.properties as Record<string, { required?: string[] }>;
+    for (const nestedKey of ['fairHeader', 'tolerances', 'zoneGrid', 'balloonStyle']) {
+      for (const reqKey of nestedSchemas[nestedKey]?.required ?? []) {
+        expect(livePayload[nestedKey]).toHaveProperty(reqKey);
+      }
+    }
+    expect(livePayload.shopTemplate).toHaveProperty('name');
+    expect(livePayload.shopTemplate).toHaveProperty('includePassFailFormula');
+    expect(livePayload.tolerances.decimal).toHaveProperty('x1');
+    expect(livePayload.zoneGrid.margins).toHaveProperty('top');
+    expect(livePayload.balloonStyle).toHaveProperty('radiusPx');
+    expect(livePayload.balloonStyle).toHaveProperty('strokeColor');
+    expect(livePayload.balloonStyle).toHaveProperty('showCaptureBoxes');
+    expect(livePayload.exportBranding).toHaveProperty('watermarkEnabled');
   });
 
   it('ships public/llms.txt documenting window.printBalloon, WebMCP, CLI, and MCP', () => {
@@ -169,6 +208,16 @@ describe('AI Agent Support (#1): In-Browser window.printBalloon & WebMCP Bridge'
       const report = (await auditTool!.execute({})) as { totalBalloons: number };
       expect(report.totalBalloons).toBe(1);
 
+      // Verify updateBalloon blocks disallowed protected keys (e.g. id, x, source)
+      const updateTool = registered.get('printballoon_update_balloon');
+      const updated = (await updateTool!.execute({
+        idOrCharNo: '1',
+        patch: { id: 'evil-id', x: 999, tooling: 'CMM' },
+      })) as BalloonItem;
+      expect(updated.id).toBe('b-1');
+      expect(updated.x).toBe(0.4);
+      expect(updated.tooling).toBe('CMM');
+
       cleanup();
       expect(fakeWindow.printBalloon).toBeUndefined();
       expect(unregisterSpy).toHaveBeenCalledTimes(WEBMCP_TOOL_NAMES.length);
@@ -245,5 +294,21 @@ describe('AI Agent Support (#3): Headless CLI Tools & Local MCP Server', () => {
       method: 'notifications/initialized',
     });
     expect(notifResp).toBeNull();
+  });
+
+  it('enforces PRINTBALLOON_MCP_ROOT path confinement when configured', () => {
+    const prevRoot = process.env.PRINTBALLOON_MCP_ROOT;
+    const rootDir = resolve(process.cwd(), 'src/cli');
+    process.env.PRINTBALLOON_MCP_ROOT = rootDir;
+    try {
+      expect(resolveSafeMcpPath('agentTools.ts')).toBe(resolve(rootDir, 'agentTools.ts'));
+      expect(() => resolveSafeMcpPath('../../package.json')).toThrow(/outside configured PRINTBALLOON_MCP_ROOT/i);
+    } finally {
+      if (prevRoot === undefined) {
+        delete process.env.PRINTBALLOON_MCP_ROOT;
+      } else {
+        process.env.PRINTBALLOON_MCP_ROOT = prevRoot;
+      }
+    }
   });
 });

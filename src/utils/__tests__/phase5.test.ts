@@ -1,8 +1,10 @@
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
+import { sanitizeExportBranding } from '../../state/persistence';
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_EXPORT_BRANDING,
   DEFAULT_FAIR_FORM_1,
   DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
@@ -15,6 +17,7 @@ import {
 import { rotateNormalizedPoint, rotateNormalizedRect } from '../coordinateMath';
 import { parseDimensionCallout } from '../dimensionParser';
 import { generateFullInspectionPackageZip } from '../exportBatch';
+import { exportBalloonedPdfBytes } from '../exportPdf';
 import {
   generatePrintableFairPdfReport,
   toPdfReportSafeText,
@@ -270,6 +273,7 @@ describe('Phase 5 — Feature 5: Printable Vector PDF FAIR & Shop Report', () =>
     expect(toPdfReportSafeText('[⌖ | Ø0.005 Ⓜ | A | B]')).toBe('[[POS] | Ø0.005 (M) | A | B]');
     expect(toPdfReportSafeText('⊥ 0.002 | A')).toBe('[PERP] 0.002 | A');
     expect(toPdfReportSafeText('⏥ 0.001')).toBe('[FLAT] 0.001');
+    expect(toPdfReportSafeText('⌴Ø.500 ↧.250 ⌵Ø.600')).toBe('CBORE Ø.500 DEPTH .250 CSK Ø.600');
   });
 
   it('generates a paginated multi-page landscape Letter vector PDF report and bundles it in Full Package ZIP', async () => {
@@ -341,5 +345,100 @@ describe('Phase 5 — Feature 5: Printable Vector PDF FAIR & Shop Report', () =>
     expect(zip.file('PB-5000_Inspection_Report.pdf')).not.toBeNull();
     expect(zip.file('PB-5000_ballooned_all_sheets.pdf')).not.toBeNull();
     expect(zip.file('PB-5000_AS9102_FAIR_Package.xlsx')).not.toBeNull();
+  });
+});
+
+describe('Export Branding — Company Logo, Header Stamp & Custom Diagonal Watermarks', () => {
+  const TINY_PNG_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+  it('sanitizes exportBranding strictly, accepting PNG/JPEG base64 and rejecting SVG/script URLs', () => {
+    const valid = sanitizeExportBranding({
+      companyLogoDataUrl: TINY_PNG_DATA_URL,
+      headerNote: 'AS9100D Controlled QA Record — Rev C',
+      watermarkEnabled: true,
+      watermarkText: 'ITAR / PROPRIETARY',
+      watermarkOpacity: 0.9, // clamped to 0.35
+      watermarkColor: '#1D4ED8',
+      watermarkApplyToBalloonedPdf: true,
+      watermarkApplyToFairReport: false,
+    });
+    expect(valid.companyLogoDataUrl).toBe(TINY_PNG_DATA_URL);
+    expect(valid.watermarkOpacity).toBe(0.35);
+    expect(valid.watermarkColor).toBe('#1D4ED8');
+    expect(valid.watermarkApplyToBalloonedPdf).toBe(true);
+    expect(valid.watermarkApplyToFairReport).toBe(false);
+
+    const malicious = sanitizeExportBranding({
+      companyLogoDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+      watermarkColor: 'javascript:alert(1)',
+      watermarkOpacity: 0.001, // clamped to 0.05
+    });
+    expect(malicious.companyLogoDataUrl).toBe('');
+    expect(malicious.watermarkColor).toBe(DEFAULT_EXPORT_BRANDING.watermarkColor);
+    expect(malicious.watermarkOpacity).toBe(0.05);
+  });
+
+  it('stamps rotation-aware diagonal watermarks onto 0° and 90° ballooned PDF pages', async () => {
+    const samplePdf = await generateSampleEngineeringPdf();
+    const balloons = [makeBalloon({ page: 1 }), makeBalloon({ id: 'b-2', charNo: '2', page: 2 })];
+
+    const plainBytes = await exportBalloonedPdfBytes(samplePdf, balloons, DEFAULT_BALLOON_STYLE, []);
+    const watermarkedBytes = await exportBalloonedPdfBytes(
+      samplePdf,
+      balloons,
+      DEFAULT_BALLOON_STYLE,
+      [],
+      {
+        ...DEFAULT_EXPORT_BRANDING,
+        watermarkEnabled: true,
+        watermarkText: 'CONTROLLED COPY',
+        watermarkColor: '#DC2626',
+        watermarkOpacity: 0.16,
+        watermarkApplyToBalloonedPdf: true,
+      }
+    );
+
+    const loaded = await PDFDocument.load(watermarkedBytes);
+    expect(loaded.getPageCount()).toBe(2);
+    expect(loaded.getPage(0).getRotation().angle).toBe(0);
+    expect(loaded.getPage(1).getRotation().angle).toBe(90);
+    expect(watermarkedBytes.byteLength).toBeGreaterThan(plainBytes.byteLength);
+  });
+
+  it('embeds PNG company logo, custom header stamp, and diagonal watermark into printable FAIR PDF report', async () => {
+    const baseInput = {
+      fairHeader: {
+        partNumber: 'PB-7700',
+        partName: 'Manifold Block',
+        serialNumber: 'SN-10',
+        fairIdentifier: 'FAIR-7700',
+      },
+      fairForm1: DEFAULT_FAIR_FORM_1,
+      fairForm2: DEFAULT_FAIR_FORM_2,
+      balloons: [makeBalloon({ id: 'b1', charNo: '1' })],
+      tolerances: DEFAULT_TOLERANCES,
+      shopTemplate: DEFAULT_SHOP_TEMPLATE,
+      fileName: 'PB-7700.pdf',
+    };
+
+    const plainReport = await generatePrintableFairPdfReport(baseInput);
+    const brandedReport = await generatePrintableFairPdfReport({
+      ...baseInput,
+      exportBranding: {
+        companyLogoDataUrl: TINY_PNG_DATA_URL,
+        headerNote: 'ACME AEROSPACE — AS9100D CONTROLLED RECORD',
+        watermarkEnabled: true,
+        watermarkText: 'PRELIMINARY',
+        watermarkOpacity: 0.15,
+        watermarkColor: '#2563EB',
+        watermarkApplyToBalloonedPdf: true,
+        watermarkApplyToFairReport: true,
+      },
+    });
+
+    const loaded = await PDFDocument.load(brandedReport);
+    expect(loaded.getPageCount()).toBe(2);
+    expect(brandedReport.byteLength).toBeGreaterThan(plainReport.byteLength);
   });
 });

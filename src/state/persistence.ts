@@ -1,5 +1,6 @@
 import {
   DEFAULT_BALLOON_STYLE,
+  DEFAULT_EXPORT_BRANDING,
   DEFAULT_FAIR_FORM_1,
   DEFAULT_FAIR_FORM_2,
   DEFAULT_FAIR_HEADER,
@@ -9,6 +10,7 @@ import {
   DEFAULT_ZONE_GRID,
   type BalloonItem,
   type BalloonStyle,
+  type ExportBrandingConfig,
   type FairForm1Data,
   type FairForm2Data,
   type FairHeader,
@@ -27,6 +29,70 @@ const DB_NAME = 'printballoon_local_db';
 const DB_VERSION = 1;
 const STORE_SESSIONS = 'sessions';
 const MAX_RECENT_SESSIONS = 12;
+const BRANDING_STORAGE_KEY = 'printballoon.exportBranding.v1';
+const MAX_LOGO_DATA_URL_CHARS = 700_000;
+
+/**
+ * Validates and sanitizes ExportBrandingConfig — strictly allows PNG/JPEG base64
+ * data URLs only (blocking SVG/HTML/javascript: schemes) and clamps opacity/hex.
+ */
+export function sanitizeExportBranding(raw?: Partial<ExportBrandingConfig> | null): ExportBrandingConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawLogo = typeof src.companyLogoDataUrl === 'string' ? src.companyLogoDataUrl.trim() : '';
+  const isSafeLogo =
+    rawLogo.length <= MAX_LOGO_DATA_URL_CHARS &&
+    /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(rawLogo);
+
+  const rawColor = typeof src.watermarkColor === 'string' ? src.watermarkColor.trim() : '';
+  const watermarkColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+    ? rawColor
+    : DEFAULT_EXPORT_BRANDING.watermarkColor;
+
+  const rawOpacity =
+    typeof src.watermarkOpacity === 'number' && Number.isFinite(src.watermarkOpacity)
+      ? src.watermarkOpacity
+      : DEFAULT_EXPORT_BRANDING.watermarkOpacity;
+
+  return {
+    companyLogoDataUrl: isSafeLogo ? rawLogo : '',
+    headerNote: typeof src.headerNote === 'string' ? src.headerNote.slice(0, 160) : '',
+    watermarkEnabled: Boolean(src.watermarkEnabled),
+    watermarkText:
+      typeof src.watermarkText === 'string'
+        ? src.watermarkText.slice(0, 80)
+        : DEFAULT_EXPORT_BRANDING.watermarkText,
+    watermarkOpacity: Math.max(0.05, Math.min(0.35, rawOpacity)),
+    watermarkColor,
+    watermarkApplyToBalloonedPdf:
+      typeof src.watermarkApplyToBalloonedPdf === 'boolean'
+        ? src.watermarkApplyToBalloonedPdf
+        : DEFAULT_EXPORT_BRANDING.watermarkApplyToBalloonedPdf,
+    watermarkApplyToFairReport:
+      typeof src.watermarkApplyToFairReport === 'boolean'
+        ? src.watermarkApplyToFairReport
+        : DEFAULT_EXPORT_BRANDING.watermarkApplyToFairReport,
+  };
+}
+
+export function loadSavedExportBranding(): ExportBrandingConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_EXPORT_BRANDING };
+  try {
+    const raw = window.localStorage.getItem(BRANDING_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_EXPORT_BRANDING };
+    return sanitizeExportBranding(JSON.parse(raw) as Partial<ExportBrandingConfig>);
+  } catch {
+    return { ...DEFAULT_EXPORT_BRANDING };
+  }
+}
+
+export function saveExportBrandingToStorage(branding: ExportBrandingConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BRANDING_STORAGE_KEY, JSON.stringify(sanitizeExportBranding(branding)));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
 
 export function serializeProjectJson(params: {
   fileName: string;
@@ -37,6 +103,7 @@ export function serializeProjectJson(params: {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  exportBranding?: ExportBrandingConfig;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
   revisionClouds?: RevisionCloud[];
@@ -52,6 +119,7 @@ export function serializeProjectJson(params: {
     tolerances: params.tolerances,
     zoneGrid: params.zoneGrid,
     balloonStyle: params.balloonStyle,
+    exportBranding: sanitizeExportBranding(params.exportBranding ?? DEFAULT_EXPORT_BRANDING),
     numbering: params.numbering ?? DEFAULT_NUMBERING_CONFIG,
     balloons: params.balloons,
     revisionClouds: params.revisionClouds ?? [],
@@ -196,6 +264,7 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
       },
     },
     balloonStyle: sanitizedStyle,
+    exportBranding: obj.exportBranding ? sanitizeExportBranding(obj.exportBranding) : undefined,
     numbering: { ...DEFAULT_NUMBERING_CONFIG, ...(obj.numbering ?? {}) },
     balloons: normalizedBalloons,
     revisionClouds: Array.isArray(obj.revisionClouds)
@@ -242,6 +311,7 @@ export function downloadProjectJson(params: {
   tolerances: ToleranceDefaults;
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
+  exportBranding?: ExportBrandingConfig;
   numbering?: NumberingConfig;
   balloons: BalloonItem[];
   revisionClouds?: RevisionCloud[];

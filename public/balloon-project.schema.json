@@ -5,7 +5,7 @@
   "description": "Portable, 100% local project format for PrintBalloon technical drawing ballooning and AS9102 Rev C First Article Inspection Reports (FAIR).",
   "type": "object",
   "required": [
-    "schemaVersion",
+    "version",
     "savedAt",
     "fileName",
     "fairHeader",
@@ -15,7 +15,7 @@
     "balloons"
   ],
   "properties": {
-    "schemaVersion": {
+    "version": {
       "type": "integer",
       "const": 1
     },
@@ -59,12 +59,13 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "partNumber", "partName", "partType", "fairIdentifier"],
+            "required": ["id", "partNumber", "partName", "partType", "supplier", "fairIdentifier"],
             "properties": {
               "id": { "type": "string" },
               "partNumber": { "type": "string" },
               "partName": { "type": "string" },
-              "partType": { "type": "string", "enum": ["Detail", "Sub-Assembly", "Standard"] },
+              "partType": { "type": "string" },
+              "supplier": { "type": "string" },
               "fairIdentifier": { "type": "string" }
             }
           }
@@ -111,9 +112,9 @@
       "type": "object",
       "description": "Customizable Shop Floor Inspection Sheet configuration.",
       "properties": {
-        "templateName": { "type": "string" },
+        "name": { "type": "string" },
         "sampleCount": { "type": "integer", "enum": [1, 3, 5, 10] },
-        "includePassFailFormulas": { "type": "boolean" },
+        "includePassFailFormula": { "type": "boolean" },
         "highlightOutOfTolerance": { "type": "boolean" },
         "columns": {
           "type": "array",
@@ -136,13 +137,16 @@
         "mode": { "type": "string", "enum": ["asme-decimal", "iso-2768"] },
         "units": { "type": "string", "enum": ["in", "mm"] },
         "unitPreference": { "type": "string", "enum": ["auto", "in", "mm"] },
+        "detectedUnits": { "type": ["string", "null"], "enum": ["in", "mm", null] },
+        "detectionNote": { "type": "string" },
         "decimal": {
           "type": "object",
+          "required": ["x1", "x2", "x3", "x4"],
           "properties": {
-            "x": { "type": "number" },
-            "xx": { "type": "number" },
-            "xxx": { "type": "number" },
-            "xxxx": { "type": "number" }
+            "x1": { "type": "number" },
+            "x2": { "type": "number" },
+            "x3": { "type": "number" },
+            "x4": { "type": "number" }
           }
         },
         "angleDeg": { "type": "number" },
@@ -152,29 +156,35 @@
     },
     "zoneGrid": {
       "type": "object",
-      "required": ["cols", "rows"],
+      "required": ["cols", "rows", "margins"],
       "properties": {
         "cols": { "type": "array", "items": { "type": "string" } },
         "rows": { "type": "array", "items": { "type": "string" } },
-        "marginLeft": { "type": "number", "minimum": 0, "maximum": 0.45 },
-        "marginRight": { "type": "number", "minimum": 0, "maximum": 0.45 },
-        "marginTop": { "type": "number", "minimum": 0, "maximum": 0.45 },
-        "marginBottom": { "type": "number", "minimum": 0, "maximum": 0.45 }
+        "margins": {
+          "type": "object",
+          "required": ["top", "right", "bottom", "left"],
+          "properties": {
+            "top": { "type": "number", "minimum": 0, "maximum": 0.45 },
+            "right": { "type": "number", "minimum": 0, "maximum": 0.45 },
+            "bottom": { "type": "number", "minimum": 0, "maximum": 0.45 },
+            "left": { "type": "number", "minimum": 0, "maximum": 0.45 }
+          }
+        }
       }
     },
     "balloonStyle": {
       "type": "object",
-      "required": ["shape", "radius", "borderColor", "fillColor", "textColor", "leaderStyle", "showBoxesOnExport"],
+      "required": ["shape", "radiusPx", "strokeColor", "fillColor", "textColor", "leaderStyle", "showCaptureBoxes"],
       "properties": {
         "shape": { "type": "string", "enum": ["circle", "hexagon", "square", "flag"] },
-        "radius": { "type": "number", "minimum": 6, "maximum": 36 },
-        "borderColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "radiusPx": { "type": "number", "minimum": 6, "maximum": 36 },
+        "strokeColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
         "fillColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
         "fillOpacity": { "type": "number", "minimum": 0, "maximum": 1 },
         "textColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
         "fontScale": { "type": "number", "minimum": 0.6, "maximum": 1.6 },
         "leaderStyle": { "type": "string", "enum": ["none", "line", "arrow"] },
-        "showBoxesOnExport": { "type": "boolean" }
+        "showCaptureBoxes": { "type": "boolean" }
       }
     },
     "numbering": {
@@ -182,6 +192,27 @@
       "properties": {
         "subNumberStyle": { "type": "string", "enum": ["decimal", "alpha"] },
         "freezeNumbering": { "type": "boolean" }
+      }
+    },
+    "exportBranding": {
+      "type": "object",
+      "description": "Local PDF report branding (company logo & custom header stamp) and customizable diagonal watermark settings.",
+      "properties": {
+        "companyLogoDataUrl": {
+          "type": "string",
+          "description": "Optional base64 PNG or JPEG data URL (data:image/png;base64,... or data:image/jpeg;base64,...) embedded locally on printable FAIR PDF reports."
+        },
+        "headerNote": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional custom sub-header stamp printed on Page 1 of the FAIR PDF report (e.g. AS9100D Controlled QA Record)."
+        },
+        "watermarkEnabled": { "type": "boolean" },
+        "watermarkText": { "type": "string", "maxLength": 80 },
+        "watermarkOpacity": { "type": "number", "minimum": 0.05, "maximum": 0.35 },
+        "watermarkColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "watermarkApplyToBalloonedPdf": { "type": "boolean" },
+        "watermarkApplyToFairReport": { "type": "boolean" }
       }
     },
     "balloons": {

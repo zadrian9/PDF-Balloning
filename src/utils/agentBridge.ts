@@ -2,6 +2,8 @@ import { serializeProjectJson } from '../state/persistence';
 import type {
   BalloonItem,
   BalloonStyle,
+  BulkBalloonPatch,
+  ExportBrandingConfig,
   FairForm1Data,
   FairForm2Data,
   FairHeader,
@@ -41,6 +43,7 @@ export interface AgentWorkspaceSnapshot {
   zoneGrid: ZoneGridConfig;
   balloonStyle: BalloonStyle;
   numbering: NumberingConfig;
+  exportBranding?: ExportBrandingConfig;
   balloons: BalloonItem[];
   revisionClouds: RevisionCloud[];
   selectedIds: string[];
@@ -98,6 +101,8 @@ export interface PrintBalloonAgentAPI {
   };
   runReadinessAudit: () => FairReadinessReport;
   renumberBalloons: () => void;
+  bulkUpdateBalloons: (idsOrCharNos: string[], patch: BulkBalloonPatch) => number;
+  setExportBranding: (patch: Partial<ExportBrandingConfig>) => void;
   setFairHeader: (patch: Partial<FairHeader>) => void;
   setFairForm1: (patch: Partial<FairForm1Data>) => void;
   importProjectJson: (jsonText: string) => { balloonCount: number; fileName: string };
@@ -130,6 +135,8 @@ export interface AgentBridgeController {
     suggestedSampleCount: number;
   };
   renumberBalloons: () => void;
+  bulkUpdateBalloons?: (ids: string[], patch: BulkBalloonPatch) => void;
+  setExportBranding?: (next: ExportBrandingConfig) => void;
   patchFairHeader: (patch: Partial<FairHeader>) => void;
   setFairForm1: (next: FairForm1Data) => void;
   loadProjectJsonText: (rawText: string, sourceLabel?: string) => {
@@ -180,6 +187,26 @@ export const WEBMCP_TOOL_NAMES = [
   'printballoon_set_fair_header',
   'printballoon_export_json',
 ] as const;
+
+const ALLOWED_BALLOON_PATCH_KEYS = new Set<string>([
+  'charNo',
+  'refLocation',
+  'designator',
+  'requirement',
+  'results',
+  'tooling',
+  'ncrNumber',
+  'comments',
+  'qty',
+  'featureType',
+  'nominal',
+  'tolPlus',
+  'tolMinus',
+  'min',
+  'max',
+  'units',
+  'deltaStatus',
+]);
 
 function resolveBalloon(balloons: BalloonItem[], idOrCharNo: string): BalloonItem | undefined {
   const key = idOrCharNo.trim();
@@ -238,17 +265,19 @@ export function registerAgentBridge(
     updateBalloon: (idOrCharNo, patch) => {
       const ctrl = getController();
       const target = resolveBalloon(ctrl.getSnapshot().balloons, idOrCharNo);
-      if (!target) return null;
+      if (!target || !patch || typeof patch !== 'object') return null;
+      const safePatch: Partial<BalloonItem> = {};
       for (const [k, v] of Object.entries(patch)) {
-        if (v !== undefined) {
+        if (v !== undefined && ALLOWED_BALLOON_PATCH_KEYS.has(k) && typeof v === 'string') {
           ctrl.updateBalloonField(
             target.id,
             k as keyof BalloonItem,
             v as BalloonItem[keyof BalloonItem]
           );
+          (safePatch as Record<string, unknown>)[k] = v;
         }
       }
-      return { ...target, ...patch };
+      return { ...target, ...safePatch };
     },
 
     deleteBalloon: (idOrCharNo) => {
@@ -274,6 +303,37 @@ export function registerAgentBridge(
 
     renumberBalloons: () => getController().renumberBalloons(),
 
+    bulkUpdateBalloons: (idsOrCharNos, patch) => {
+      const ctrl = getController();
+      const balloons = ctrl.getSnapshot().balloons;
+      const resolvedIds = Array.from(
+        new Set(
+          idsOrCharNos
+            .map((key) => resolveBalloon(balloons, String(key))?.id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      if (resolvedIds.length === 0) return 0;
+      if (ctrl.bulkUpdateBalloons) {
+        ctrl.bulkUpdateBalloons(resolvedIds, patch);
+      } else {
+        for (const id of resolvedIds) {
+          if (patch.designator !== undefined) ctrl.updateBalloonField(id, 'designator', patch.designator);
+          if (patch.tooling !== undefined) ctrl.updateBalloonField(id, 'tooling', patch.tooling);
+          if (patch.deltaStatus !== undefined) ctrl.updateBalloonField(id, 'deltaStatus', patch.deltaStatus);
+        }
+      }
+      return resolvedIds.length;
+    },
+
+    setExportBranding: (patch) => {
+      const ctrl = getController();
+      const current = ctrl.getSnapshot().exportBranding;
+      if (ctrl.setExportBranding && current) {
+        ctrl.setExportBranding({ ...current, ...patch });
+      }
+    },
+
     setFairHeader: (patch) => getController().patchFairHeader(patch),
 
     setFairForm1: (patch) => {
@@ -298,6 +358,7 @@ export function registerAgentBridge(
         zoneGrid: snap.zoneGrid,
         balloonStyle: snap.balloonStyle,
         numbering: snap.numbering,
+        exportBranding: snap.exportBranding,
         balloons: snap.balloons,
         revisionClouds: snap.revisionClouds,
       });

@@ -1,6 +1,15 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import {
+  PDFDocument,
+  StandardFonts,
+  degrees,
+  rgb,
+  type PDFFont,
+  type PDFImage,
+  type PDFPage,
+} from 'pdf-lib';
 import type {
   BalloonItem,
+  ExportBrandingConfig,
   FairForm1Data,
   FairForm2Data,
   FairHeader,
@@ -18,6 +27,61 @@ export interface PrintableReportInput {
   tolerances: ToleranceDefaults;
   shopTemplate: ShopTemplateConfig;
   fileName: string;
+  exportBranding?: ExportBrandingConfig;
+}
+
+function parseHexToPdfRgb(hex: string) {
+  const clean = (hex || '#DC2626').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  const r = ((num >> 16) & 255) / 255;
+  const g = ((num >> 8) & 255) / 255;
+  const b = (num & 255) / 255;
+  return rgb(
+    Number.isFinite(r) ? r : 0.86,
+    Number.isFinite(g) ? g : 0.15,
+    Number.isFinite(b) ? b : 0.15
+  );
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  const buf = (globalThis as unknown as { Buffer?: { from: (s: string, enc: string) => Uint8Array } }).Buffer;
+  if (buf) {
+    return new Uint8Array(buf.from(b64, 'base64'));
+  }
+  throw new Error('Base64 decoder unavailable.');
+}
+
+async function embedBrandingLogo(
+  pdfDoc: PDFDocument,
+  dataUrl?: string
+): Promise<PDFImage | null> {
+  if (!dataUrl) return null;
+  const match = /^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  try {
+    const bytes = decodeBase64ToBytes(match[2]);
+    if (match[1] === 'png') {
+      return await pdfDoc.embedPng(bytes);
+    }
+    return await pdfDoc.embedJpg(bytes);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -37,6 +101,9 @@ export function toPdfReportSafeText(raw: string): string {
     .replace(/⌰/g, '[TRUN]')
     .replace(/⌸/g, '[CONC]')
     .replace(/⌹/g, '[SYM]')
+    .replace(/⌴/g, 'CBORE ')
+    .replace(/⌵/g, 'CSK ')
+    .replace(/↧/g, 'DEPTH ')
     .replace(/Ⓜ/g, '(M)')
     .replace(/Ⓛ/g, '(L)')
     .replace(/Ⓟ/g, '(P)')
@@ -113,7 +180,16 @@ const WHITE = rgb(1, 1, 1);
 export async function generatePrintableFairPdfReport(
   input: PrintableReportInput
 ): Promise<Uint8Array> {
-  const { fairHeader, fairForm1, fairForm2, balloons, tolerances, shopTemplate, fileName } = input;
+  const {
+    fairHeader,
+    fairForm1,
+    fairForm2,
+    balloons,
+    tolerances,
+    shopTemplate,
+    fileName,
+    exportBranding,
+  } = input;
 
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(`AS9102 FAIR Inspection Report — ${fairHeader.partNumber || fileName || 'PrintBalloon'}`);
@@ -122,6 +198,8 @@ export async function generatePrintableFairPdfReport(
   const fontReg = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
+  const embeddedLogo = await embedBrandingLogo(pdfDoc, exportBranding?.companyLogoDataUrl);
+  const headerNoteSafe = toPdfReportSafeText(exportBranding?.headerNote?.trim() || '');
 
   const PAGE_W = 792; // Letter Landscape (11 in)
   const PAGE_H = 612; // Letter Landscape (8.5 in)
@@ -188,24 +266,83 @@ export async function generatePrintableFairPdfReport(
     height: 26,
     color: DARK_NAVY,
   });
-  p1.drawText('AS9102 REV C — FIRST ARTICLE INSPECTION REPORT (FORMS 1 & 2)', {
-    x: M + 10,
-    y: cursorY - 17,
-    size: 10.5,
-    font: fontBold,
-    color: WHITE,
-  });
+
+  let titleStartX = M + 10;
+  if (embeddedLogo && embeddedLogo.width > 0 && embeddedLogo.height > 0) {
+    const scale = Math.min(68 / embeddedLogo.width, 16 / embeddedLogo.height);
+    const logoW = Math.max(10, embeddedLogo.width * scale);
+    const logoH = Math.max(8, embeddedLogo.height * scale);
+    const badgeW = logoW + 6;
+    const badgeH = 20;
+    const badgeX = M + 4;
+    const badgeY = cursorY - 23;
+    p1.drawRectangle({
+      x: badgeX,
+      y: badgeY,
+      width: badgeW,
+      height: badgeH,
+      color: WHITE,
+    });
+    p1.drawImage(embeddedLogo, {
+      x: badgeX + 3,
+      y: badgeY + (badgeH - logoH) / 2,
+      width: logoW,
+      height: logoH,
+    });
+    titleStartX = badgeX + badgeW + 10;
+  }
+
   const dateTag = toPdfReportSafeText(
     `Units: ${tolerances.units.toUpperCase()} | Printed: ${new Date().toISOString().slice(0, 10)}`
   );
+  const dateTagW = fontReg.widthOfTextAtSize(dateTag, 8);
+  const maxTitleW = Math.max(120, PAGE_W - M - dateTagW - 22 - titleStartX);
+  p1.drawText(
+    truncateText(
+      'AS9102 REV C — FIRST ARTICLE INSPECTION REPORT (FORMS 1 & 2)',
+      fontBold,
+      10.5,
+      maxTitleW
+    ),
+    {
+      x: titleStartX,
+      y: cursorY - 17,
+      size: 10.5,
+      font: fontBold,
+      color: WHITE,
+    }
+  );
   p1.drawText(dateTag, {
-    x: PAGE_W - M - fontReg.widthOfTextAtSize(dateTag, 8) - 10,
+    x: PAGE_W - M - dateTagW - 10,
     y: cursorY - 16.5,
     size: 8,
     font: fontReg,
     color: rgb(0.8, 0.85, 0.92),
   });
-  cursorY -= 32;
+  cursorY -= 26;
+
+  if (headerNoteSafe) {
+    const noteH = 15;
+    p1.drawRectangle({
+      x: M,
+      y: cursorY - noteH,
+      width: CONTENT_W,
+      height: noteH,
+      color: LIGHT_BG,
+      borderColor: BORDER_GRAY,
+      borderWidth: 0.6,
+    });
+    p1.drawText(truncateText(headerNoteSafe, fontBold, 7.6, CONTENT_W - 14), {
+      x: M + 8,
+      y: cursorY - 10.5,
+      size: 7.6,
+      font: fontBold,
+      color: SLATE_TEXT,
+    });
+    cursorY -= noteH + 5;
+  } else {
+    cursorY -= 6;
+  }
 
   // Fields 1-4
   const qW = CONTENT_W / 4;
@@ -304,9 +441,10 @@ export async function generatePrintableFairPdfReport(
   }
   cursorY -= 16;
 
+  const maxForm2Rows = headerNoteSafe ? 8 : 9;
   const f2Rows =
     fairForm2.items.length > 0
-      ? fairForm2.items.slice(0, 9)
+      ? fairForm2.items.slice(0, maxForm2Rows)
       : [
           {
             id: 'none',
@@ -358,30 +496,35 @@ export async function generatePrintableFairPdfReport(
     cursorY -= rowH;
   });
 
-  if (fairForm2.items.length > 9) {
+  if (fairForm2.items.length > maxForm2Rows) {
     cursorY -= 12;
-    p1.drawText(`(+ ${fairForm2.items.length - 9} additional Form 2 items exported in AS9102 Excel workbook)`, {
-      x: M + 4,
-      y: cursorY,
-      size: 7.5,
-      font: fontReg,
-      color: MUTED_TEXT,
-    });
+    p1.drawText(
+      `(+ ${fairForm2.items.length - maxForm2Rows} additional Form 2 items exported in AS9102 Excel workbook)`,
+      {
+        x: M + 4,
+        y: cursorY,
+        size: 7.5,
+        font: fontReg,
+        color: MUTED_TEXT,
+      }
+    );
   }
 
   // Quality Summary + Form 1 Sign-Off Block pinned cleanly near bottom of Page 1
+  const activeBalloons = balloons.filter((b) => b.deltaStatus !== 'Deleted');
   let measuredTotal = 0;
   let passTotal = 0;
   let failTotal = 0;
   let ncrTotal = 0;
-  for (const b of balloons) {
+  for (const b of activeBalloons) {
     const ev = evaluateBalloonSamples(b, shopTemplate.sampleCount);
     if (ev.hasAnyMeasurement) measuredTotal++;
     if (ev.status === 'PASS') passTotal++;
     if (ev.status === 'FAIL') failTotal++;
     if (b.ncrNumber.trim()) ncrTotal++;
   }
-  const pctMeasured = balloons.length > 0 ? Math.round((measuredTotal / balloons.length) * 100) : 0;
+  const pctMeasured =
+    activeBalloons.length > 0 ? Math.round((measuredTotal / activeBalloons.length) * 100) : 0;
 
   const signTop = M + 106;
   drawBoxField(
@@ -400,7 +543,7 @@ export async function generatePrintableFairPdfReport(
     CONTENT_W * 0.66,
     28,
     'INSPECTION SUMMARY',
-    `${balloons.length} Chars | ${pctMeasured}% Inspected (${measuredTotal}/${balloons.length}) | PASS: ${passTotal} | FAIL: ${failTotal} | Open NCRs: ${ncrTotal}`,
+    `${activeBalloons.length} Active Chars | ${pctMeasured}% Inspected (${measuredTotal}/${activeBalloons.length}) | PASS: ${passTotal} | FAIL: ${failTotal} | Open NCRs: ${ncrTotal}`,
     true
   );
 
@@ -664,8 +807,15 @@ export async function generatePrintableFairPdfReport(
     });
   }
 
-  // Stamp clean page footers ("Page X of Y") on every page
+  // Stamp clean page footers ("Page X of Y") and optional diagonal watermark on every page
   const allPages = pdfDoc.getPages();
+  const wmText =
+    exportBranding?.watermarkEnabled && exportBranding.watermarkApplyToFairReport
+      ? toPdfReportSafeText(exportBranding.watermarkText || '')
+      : '';
+  const wmColor = wmText ? parseHexToPdfRgb(exportBranding?.watermarkColor || '#DC2626') : RED_ACCENT;
+  const wmOpacity = Math.max(0.05, Math.min(0.35, Number(exportBranding?.watermarkOpacity) || 0.14));
+
   allPages.forEach((pg, idx) => {
     const leftFooter = truncateText(
       `PrintBalloon Local FAIR Report — ${fileName || fairHeader.partNumber || 'Untitled Print'}`,
@@ -688,6 +838,30 @@ export async function generatePrintableFairPdfReport(
       font: fontReg,
       color: MUTED_TEXT,
     });
+
+    if (wmText) {
+      const diag = Math.hypot(PAGE_W, PAGE_H);
+      let wmSize = 62;
+      const unitW = fontBold.widthOfTextAtSize(wmText, 1);
+      if (unitW > 0 && unitW * wmSize > diag * 0.64) {
+        wmSize = Math.max(14, (diag * 0.64) / unitW);
+      }
+      const tw = fontBold.widthOfTextAtSize(wmText, wmSize);
+      const ch = wmSize * 0.72;
+      const thetaDeg = 32;
+      const rad = (thetaDeg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      pg.drawText(wmText, {
+        x: PAGE_W / 2 - (tw / 2) * cos + (ch / 2) * sin,
+        y: PAGE_H / 2 - (tw / 2) * sin - (ch / 2) * cos,
+        size: wmSize,
+        font: fontBold,
+        color: wmColor,
+        opacity: wmOpacity,
+        rotate: degrees(thetaDeg),
+      });
+    }
   });
 
   return pdfDoc.save();

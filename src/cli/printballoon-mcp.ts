@@ -5,8 +5,8 @@
  * directly to PrintBalloon's local metrology parser, FAIR readiness auditor,
  * CMM CSV importer, and Excel/PDF exporters without sending any data to the cloud.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
 import * as readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import type { Iso2768LinearClass } from '../types';
@@ -126,10 +126,25 @@ export const MCP_TOOLS = [
   },
 ] as const;
 
+export function resolveSafeMcpPath(rawPath: string): string {
+  const rootEnv = process.env.PRINTBALLOON_MCP_ROOT?.trim();
+  const baseDir = rootEnv ? resolve(rootEnv) : process.cwd();
+  const resolved = resolve(baseDir, rawPath);
+  if (rootEnv) {
+    const normalizedRoot = baseDir.endsWith(sep) ? baseDir : `${baseDir}${sep}`;
+    if (resolved !== baseDir && !resolved.startsWith(normalizedRoot)) {
+      throw new Error(
+        `Access denied: path "${rawPath}" resolves outside configured PRINTBALLOON_MCP_ROOT.`
+      );
+    }
+  }
+  return resolved;
+}
+
 function loadTextArg(inlineVal: unknown, pathVal: unknown, label: string): string {
   if (typeof inlineVal === 'string' && inlineVal.trim()) return inlineVal;
   if (typeof pathVal === 'string' && pathVal.trim()) {
-    return readFileSync(resolve(pathVal), 'utf8');
+    return readFileSync(resolveSafeMcpPath(pathVal), 'utf8');
   }
   throw new Error(`Provide either inline ${label} text or a valid local file path.`);
 }
@@ -174,7 +189,8 @@ async function executeMcpTool(
         callouts,
       });
       if (typeof args.outPath === 'string' && args.outPath.trim()) {
-        const dest = resolve(args.outPath);
+        const dest = resolveSafeMcpPath(args.outPath);
+        mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, created.projectJson, 'utf8');
         return { ok: true, outPath: dest, balloonCount: created.balloonCount };
       }
@@ -191,7 +207,8 @@ async function executeMcpTool(
       const rawCsv = loadTextArg(args.csvText, args.csvPath, 'csvText');
       const merged = importCmmIntoProjectTool(rawJson, rawCsv);
       if (typeof args.outPath === 'string' && args.outPath.trim()) {
-        const dest = resolve(args.outPath);
+        const dest = resolveSafeMcpPath(args.outPath);
+        mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, merged.projectJson, 'utf8');
         return {
           ok: true,
@@ -214,7 +231,8 @@ async function executeMcpTool(
       const outPath = typeof args.outPath === 'string' ? args.outPath.trim() : '';
       if (!outPath) throw new Error('outPath is required for export_fair_artifact.');
       const artifact = await exportFairArtifactTool(rawJson, format);
-      const dest = resolve(outPath);
+      const dest = resolveSafeMcpPath(outPath);
+      mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, artifact.bytes);
       return {
         ok: true,
@@ -321,23 +339,26 @@ function startStdioServer(): void {
     crlfDelay: Infinity,
   });
 
+  let requestQueue = Promise.resolve();
+
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let parsed: JsonRpcRequest;
-    try {
-      parsed = JSON.parse(trimmed) as JsonRpcRequest;
-    } catch {
-      const errResp: JsonRpcResponse = {
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32700, message: 'Parse error: invalid JSON.' },
-      };
-      process.stdout.write(`${JSON.stringify(errResp)}\n`);
-      return;
-    }
+    requestQueue = requestQueue.then(async () => {
+      let parsed: JsonRpcRequest;
+      try {
+        parsed = JSON.parse(trimmed) as JsonRpcRequest;
+      } catch {
+        const errResp: JsonRpcResponse = {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error: invalid JSON.' },
+        };
+        process.stdout.write(`${JSON.stringify(errResp)}\n`);
+        return;
+      }
 
-    void handleMcpRequest(parsed).then((resp) => {
+      const resp = await handleMcpRequest(parsed);
       if (resp) {
         process.stdout.write(`${JSON.stringify(resp)}\n`);
       }

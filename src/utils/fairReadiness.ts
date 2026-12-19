@@ -378,12 +378,14 @@ export function evaluateFairReadiness(input: FairReadinessInput): FairReadinessR
   const penalty = errorCount * 18 + warningCount * 5;
   const scorePct = Math.max(0, Math.min(100, 100 - penalty));
 
+  const activeBalloonCount = balloons.filter((b) => b.deltaStatus !== 'Deleted').length;
+
   return {
     scorePct,
     readyForCustomer: errorCount === 0,
     errorCount,
     warningCount,
-    totalBalloons: balloons.length,
+    totalBalloons: activeBalloonCount,
     measuredCount,
     passCount,
     failCount,
