@@ -218,6 +218,13 @@ describe('AI Agent Support (#1): In-Browser window.printBalloon & WebMCP Bridge'
       expect(updated.x).toBe(0.4);
       expect(updated.tooling).toBe('CMM');
 
+      // Verify bulkUpdateBalloons validates enum values and updates matched items
+      const api = fakeWindow.printBalloon as {
+        bulkUpdateBalloons: (ids: string[], patch: Record<string, unknown>) => number;
+      };
+      expect(api.bulkUpdateBalloons(['1'], { designator: 'INVALID' })).toBe(0);
+      expect(api.bulkUpdateBalloons(['1'], { designator: 'Critical', tooling: 'CMM' })).toBe(1);
+
       cleanup();
       expect(fakeWindow.printBalloon).toBeUndefined();
       expect(unregisterSpy).toHaveBeenCalledTimes(WEBMCP_TOOL_NAMES.length);

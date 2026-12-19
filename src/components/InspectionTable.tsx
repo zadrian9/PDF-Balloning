@@ -207,8 +207,20 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   const activeInputRef = useRef<ActiveInputMeta | null>(null);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const measureInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
-  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const primarySelectedId = selectedIds[0] ?? null;
+  const activeSelectedIds = useMemo(() => {
+    const existing = new Set(balloons.map((b) => b.id));
+    return selectedIds.filter((id) => existing.has(id));
+  }, [balloons, selectedIds]);
+  const selectedIdSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
+  const primarySelectedId = activeSelectedIds[0] ?? null;
+
+  useEffect(() => {
+    if (activeSelectedIds.length < 2) {
+      setBulkDesignator('__keep__');
+      setBulkDelta('__keep__');
+      setBulkTooling('');
+    }
+  }, [activeSelectedIds.length]);
 
   useEffect(() => {
     if (!primarySelectedId) return;
@@ -699,12 +711,12 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
       )}
 
       {/* Multi-Select Bulk Edit Bar */}
-      {selectedIds.length >= 2 && (
+      {activeSelectedIds.length >= 2 && (
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-blue-50/90 dark:bg-blue-950/45 border-b border-blue-200 dark:border-blue-900/80 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 font-semibold text-blue-900 dark:text-blue-200 whitespace-nowrap">
               <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              {selectedIds.length} selected
+              {activeSelectedIds.length} selected
             </span>
 
             <select
@@ -726,7 +738,25 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               type="text"
               value={bulkTooling}
               onChange={(e) => setBulkTooling(e.target.value)}
-              placeholder="Set Tooling (e.g. CMM)…"
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  (bulkDesignator !== '__keep__' ||
+                    bulkDelta !== '__keep__' ||
+                    bulkTooling.trim() !== '')
+                ) {
+                  e.preventDefault();
+                  const patch: BulkBalloonPatch = {};
+                  if (bulkDesignator !== '__keep__') patch.designator = bulkDesignator;
+                  if (bulkDelta !== '__keep__') patch.deltaStatus = bulkDelta;
+                  if (bulkTooling.trim() !== '') patch.tooling = bulkTooling.trim();
+                  onBulkUpdate(activeSelectedIds, patch);
+                  setBulkDesignator('__keep__');
+                  setBulkDelta('__keep__');
+                  setBulkTooling('');
+                }
+              }}
+              placeholder="Set Tooling (optional)…"
               aria-label="Bulk set tooling"
               className="h-6 w-36 px-2 text-[11px] rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 border border-blue-200 dark:border-blue-800 focus:outline-none focus:border-blue-600"
             />
@@ -758,21 +788,21 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                 if (bulkDesignator !== '__keep__') patch.designator = bulkDesignator;
                 if (bulkDelta !== '__keep__') patch.deltaStatus = bulkDelta;
                 if (bulkTooling.trim() !== '') patch.tooling = bulkTooling.trim();
-                onBulkUpdate(selectedIds, patch);
+                onBulkUpdate(activeSelectedIds, patch);
                 setBulkDesignator('__keep__');
                 setBulkDelta('__keep__');
                 setBulkTooling('');
               }}
               className="h-6 px-2.5 rounded text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 transition-colors cursor-pointer"
             >
-              Apply to {selectedIds.length}
+              Apply to {activeSelectedIds.length}
             </button>
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onDeleteBalloons(selectedIds)}
+              onClick={() => onDeleteBalloons(activeSelectedIds)}
               className="inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-medium text-red-700 dark:text-red-300 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900/70 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
               title="Delete all selected balloons (Undoable with Ctrl+Z)"
             >

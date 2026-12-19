@@ -612,7 +612,7 @@ export function useProjectStore() {
 
       notify('Unsupported file type. Open a PDF, PNG/JPG scan, or .balloon.json file.', 'warning');
     },
-    [loadBytesIntoViewer, notify, pushHistorySnapshot]
+    [loadBytesIntoViewer, notify, pushHistorySnapshot, setExportBranding]
   );
 
   const swapPdfRevision = useCallback(
@@ -697,7 +697,7 @@ export function useProjectStore() {
         setIsLoadingDoc(false);
       }
     },
-    [clearHistory, loadBytesIntoViewer, notify]
+    [clearHistory, loadBytesIntoViewer, notify, setExportBranding]
   );
 
   const removeRecentSession = useCallback(async (id: string) => {
@@ -740,7 +740,7 @@ export function useProjectStore() {
       );
       return project;
     },
-    [notify, pushHistorySnapshot]
+    [notify, pushHistorySnapshot, setExportBranding]
   );
 
   const loadProjectJsonFile = useCallback(
@@ -1805,32 +1805,44 @@ export function useProjectStore() {
   const bulkUpdateBalloons = useCallback(
     (ids: string[], patch: BulkBalloonPatch) => {
       if (ids.length === 0) return;
-      const hasChanges =
-        patch.designator !== undefined ||
-        patch.tooling !== undefined ||
-        patch.deltaStatus !== undefined ||
-        patch.comments !== undefined;
-      if (!hasChanges) return;
+
+      const validDesignators = new Set(['', 'Critical', 'Major', 'Key', 'Safety', 'Minor']);
+      const validDeltas = new Set(['', 'Added', 'Modified', 'Deleted']);
+
+      const cleanPatch: BulkBalloonPatch = {};
+      if (patch.designator !== undefined && validDesignators.has(patch.designator)) {
+        cleanPatch.designator = patch.designator;
+      }
+      if (typeof patch.tooling === 'string') {
+        cleanPatch.tooling = patch.tooling;
+      }
+      if (patch.deltaStatus !== undefined && validDeltas.has(patch.deltaStatus)) {
+        cleanPatch.deltaStatus = patch.deltaStatus;
+      }
+      if (typeof patch.comments === 'string') {
+        cleanPatch.comments = patch.comments;
+      }
+
+      if (Object.keys(cleanPatch).length === 0) return;
 
       const idSet = new Set(ids);
-      let count = 0;
+      const matchingCount = balloonsRef.current.filter((b) => idSet.has(b.id)).length;
+      if (matchingCount === 0) return;
+
       pushHistorySnapshot();
       setBalloons((prev) =>
         prev.map((b) => {
           if (!idSet.has(b.id)) return b;
-          count++;
           return {
             ...b,
-            ...(patch.designator !== undefined ? { designator: patch.designator } : {}),
-            ...(patch.tooling !== undefined ? { tooling: patch.tooling } : {}),
-            ...(patch.deltaStatus !== undefined ? { deltaStatus: patch.deltaStatus } : {}),
-            ...(patch.comments !== undefined ? { comments: patch.comments } : {}),
+            ...cleanPatch,
           };
         })
       );
-      if (count > 0) {
-        notify(`Updated ${count} selected characteristic${count === 1 ? '' : 's'}.`, 'success');
-      }
+      notify(
+        `Updated ${matchingCount} selected characteristic${matchingCount === 1 ? '' : 's'}.`,
+        'success'
+      );
     },
     [notify, pushHistorySnapshot]
   );

@@ -1,4 +1,4 @@
-import { serializeProjectJson } from '../state/persistence';
+import { sanitizeExportBranding, serializeProjectJson } from '../state/persistence';
 import type {
   BalloonItem,
   BalloonStyle,
@@ -304,6 +304,24 @@ export function registerAgentBridge(
     renumberBalloons: () => getController().renumberBalloons(),
 
     bulkUpdateBalloons: (idsOrCharNos, patch) => {
+      if (!Array.isArray(idsOrCharNos) || !patch || typeof patch !== 'object') return 0;
+      const validDesignators = new Set(['', 'Critical', 'Major', 'Key', 'Safety', 'Minor']);
+      const validDeltas = new Set(['', 'Added', 'Modified', 'Deleted']);
+      const safePatch: BulkBalloonPatch = {};
+      if (typeof patch.designator === 'string' && validDesignators.has(patch.designator)) {
+        safePatch.designator = patch.designator as BalloonItem['designator'];
+      }
+      if (typeof patch.tooling === 'string') {
+        safePatch.tooling = patch.tooling;
+      }
+      if (typeof patch.deltaStatus === 'string' && validDeltas.has(patch.deltaStatus)) {
+        safePatch.deltaStatus = patch.deltaStatus as BalloonItem['deltaStatus'];
+      }
+      if (typeof patch.comments === 'string') {
+        safePatch.comments = patch.comments;
+      }
+      if (Object.keys(safePatch).length === 0) return 0;
+
       const ctrl = getController();
       const balloons = ctrl.getSnapshot().balloons;
       const resolvedIds = Array.from(
@@ -315,22 +333,32 @@ export function registerAgentBridge(
       );
       if (resolvedIds.length === 0) return 0;
       if (ctrl.bulkUpdateBalloons) {
-        ctrl.bulkUpdateBalloons(resolvedIds, patch);
+        ctrl.bulkUpdateBalloons(resolvedIds, safePatch);
       } else {
         for (const id of resolvedIds) {
-          if (patch.designator !== undefined) ctrl.updateBalloonField(id, 'designator', patch.designator);
-          if (patch.tooling !== undefined) ctrl.updateBalloonField(id, 'tooling', patch.tooling);
-          if (patch.deltaStatus !== undefined) ctrl.updateBalloonField(id, 'deltaStatus', patch.deltaStatus);
+          if (safePatch.designator !== undefined) {
+            ctrl.updateBalloonField(id, 'designator', safePatch.designator);
+          }
+          if (safePatch.tooling !== undefined) {
+            ctrl.updateBalloonField(id, 'tooling', safePatch.tooling);
+          }
+          if (safePatch.deltaStatus !== undefined) {
+            ctrl.updateBalloonField(id, 'deltaStatus', safePatch.deltaStatus);
+          }
+          if (safePatch.comments !== undefined) {
+            ctrl.updateBalloonField(id, 'comments', safePatch.comments);
+          }
         }
       }
       return resolvedIds.length;
     },
 
     setExportBranding: (patch) => {
+      if (!patch || typeof patch !== 'object') return;
       const ctrl = getController();
       const current = ctrl.getSnapshot().exportBranding;
       if (ctrl.setExportBranding && current) {
-        ctrl.setExportBranding({ ...current, ...patch });
+        ctrl.setExportBranding(sanitizeExportBranding({ ...current, ...patch }));
       }
     },
 

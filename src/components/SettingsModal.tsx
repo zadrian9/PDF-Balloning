@@ -115,6 +115,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const logoFileRef = useRef<HTMLInputElement>(null);
 
   const handleLogoFileUpload = async (file: File) => {
+    const lowerName = file.name.toLowerCase();
+    const allowedMime =
+      file.type === '' ||
+      file.type === 'image/png' ||
+      file.type === 'image/jpeg' ||
+      file.type === 'image/webp';
+    const isSvg = file.type === 'image/svg+xml' || lowerName.endsWith('.svg');
+    if (isSvg || !allowedMime) {
+      onNotify('Please select a PNG, JPEG, or WebP logo file (SVG is not supported).', 'warning');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      onNotify('Logo file is too large. Please select an image under 10 MB.', 'warning');
+      return;
+    }
+
     try {
       const bitmap = await createImageBitmap(file);
       try {
@@ -909,7 +925,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                   <input
                     type="text"
-                    maxLength={140}
+                    maxLength={160}
                     value={exportBranding.headerNote}
                     onChange={(e) =>
                       onChangeExportBranding({ ...exportBranding, headerNote: e.target.value })

@@ -62,9 +62,11 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 | `Ctrl/Cmd + Z` / `Y` | Undo / Redo (80-step history) |
 | `Delete` / `Backspace` | Delete selected balloon(s) or cloud |
 | `Arrows` / `Shift + Arrows` | Fine / coarse nudge selected balloon(s) |
+| `Shift + Click` | Multi-select balloons or table rows (opens Bulk Edit Bar) |
 | `Enter` / `Shift + Enter` | Advance / step back in measurement cells (auto-centers in Gage Mode) |
 | `Ctrl/Cmd + Wheel` | Cursor-centered zoom |
 | `Space + Drag` | Pan viewport (or middle-click drag) |
+| `Esc` | Cancel active drag, dismiss auto-detect candidates, or close modal |
 | `?` | Open in-app **Help & Reference** (General Use, Keyboard Shortcuts, AI Agents) |
 
 ---
@@ -84,7 +86,7 @@ PrintBalloon supports both browser-based and terminal/desktop AI agents without 
   npm run cli -- export ./part.balloon.json --format pdf-report --out ./part_report.pdf
   npm run cli -- init --part "PB-1000" --name "Bracket" --callouts "Ø25 H7;4.500 ±.005" --out ./starter.balloon.json
   ```
-- **Local MCP Server (Claude Code, Cursor, Gemini CLI, Codex):**
+- **Local MCP Server (Claude Code, Cursor, Gemini CLI, Codex):** *(Optionally set `PRINTBALLOON_MCP_ROOT` in `env` to confine MCP file reads/writes to a specific workspace folder.)*
   ```json
   {
     "mcpServers": {

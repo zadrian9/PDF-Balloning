@@ -37,7 +37,7 @@ const EDITING_SHORTCUTS: ShortcutRow[] = [
   { keys: ['Delete'], description: 'Delete selected balloon(s) or selected revision cloud' },
   { keys: ['Arrows'], description: 'Fine nudge selected balloon(s)' },
   { keys: ['Shift', 'Arrows'], description: 'Coarse nudge selected balloon(s) (5× step)' },
-  { keys: ['Shift', 'Click'], description: 'Add or remove balloons from multi-selection' },
+  { keys: ['Shift', 'Click'], description: 'Multi-select balloons or table rows (opens Bulk Edit Bar)' },
   { keys: ['Enter'], description: 'Next measurement cell (USB Gage Mode auto-centers balloon)' },
   { keys: ['Shift', 'Enter'], description: 'Previous measurement cell (USB Gage Mode)' },
 ];
@@ -106,6 +106,8 @@ const BROWSER_API_SNIPPET = `// Available in DevTools or browser AI agents:
 window.printBalloon.getState();
 window.printBalloon.parseCallout('Ø25 H7');
 window.printBalloon.addBalloon({ x: 0.35, y: 0.42, requirement: '4X Ø.250 +.002/-.001' });
+window.printBalloon.bulkUpdateBalloons(['1', '2'], { designator: 'Critical', tooling: 'CMM' });
+window.printBalloon.setExportBranding({ watermarkText: 'CONTROLLED COPY', watermarkOnDrawingPdf: true });
 window.printBalloon.recordMeasurement('1', '0.2512');
 window.printBalloon.runReadinessAudit();`;
 
@@ -453,7 +455,9 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Clone the repository locally to run PrintBalloon headlessly from a terminal or
-                  connect it to Claude Code, Cursor, Gemini CLI, or Codex over stdio JSON-RPC 2.0:
+                  connect it to Claude Code, Cursor, Gemini CLI, or Codex over stdio JSON-RPC 2.0
+                  (optionally set <code className="font-mono">PRINTBALLOON_MCP_ROOT</code> to
+                  confine file access to a workspace directory):
                 </p>
                 <CopyableCodeBlock
                   id="cli-commands"
