@@ -13,6 +13,7 @@ import {
   FolderArchive,
   FolderOpen,
   GitCompareArrows,
+  HardDrive,
   HelpCircle,
   Loader2,
   Maximize2,
@@ -33,10 +34,13 @@ import {
   Sparkles,
   Sun,
   Undo2,
+  Unlock,
   Upload,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { SaveStatus } from '../state/useProjectStore';
+import type { StorageMode } from '../state/persistence';
 import type {
   OcrRotation,
   SplitOrientation,
@@ -96,6 +100,11 @@ interface ToolbarProps {
   showThumbnails: boolean;
   onToggleThumbnails: () => void;
   onOpenShortcuts: () => void;
+  storageMode: StorageMode;
+  folderName: string | null;
+  folderNeedsReconnect: boolean;
+  saveStatus: SaveStatus;
+  onReconnectFolder: () => void;
 }
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
@@ -150,6 +159,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   showThumbnails,
   onToggleThumbnails,
   onOpenShortcuts,
+  storageMode,
+  folderName,
+  folderNeedsReconnect,
+  saveStatus,
+  onReconnectFolder,
 }) => {
   const openInputRef = useRef<HTMLInputElement>(null);
   const swapInputRef = useRef<HTMLInputElement>(null);
@@ -574,6 +588,35 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         >
           <ClipboardList className="w-3.5 h-3.5" />
           <span className="hidden 2xl:inline">FAIR Forms</span>
+        </button>
+
+        <button
+          id="folderReconnectBtn"
+          type="button"
+          hidden={!folderNeedsReconnect}
+          onClick={onReconnectFolder}
+          className="inline-flex items-center gap-1 h-8 px-2 text-xs font-medium rounded-md text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/70 border border-amber-300 dark:border-amber-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title="Reconnect write permission to your linked local folder"
+        >
+          <Unlock className="w-3.5 h-3.5" />
+          <span>Reconnect Folder</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2 text-[11px] font-medium rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title={`Local storage: ${
+            storageMode === 'folder' && folderName ? folderName : 'Browser Cache (IndexedDB)'
+          }${saveStatus === 'saving' ? ' — Saving…' : saveStatus === 'cached-disconnected' ? ' — Cached (Reconnect Folder)' : ''}`}
+        >
+          <HardDrive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+          <span className="max-w-[110px] truncate">
+            {storageMode === 'folder' && folderName ? folderName : 'Browser Cache'}
+          </span>
+          {saveStatus === 'saving' && (
+            <span className="text-[10px] text-blue-600 dark:text-blue-400">Saving…</span>
+          )}
         </button>
 
         <button

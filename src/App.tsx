@@ -511,6 +511,11 @@ export default function App() {
         showThumbnails={showThumbnails}
         onToggleThumbnails={() => setShowThumbnails((v) => !v)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        storageMode={store.storageMode}
+        folderName={store.folderName}
+        folderNeedsReconnect={store.folderNeedsReconnect}
+        saveStatus={store.saveStatus}
+        onReconnectFolder={() => void store.reconnectLocalFolder()}
       />
 
       <main
@@ -667,6 +672,19 @@ export default function App() {
         onChangeZoneGrid={store.setZoneGrid}
         exportBranding={store.exportBranding}
         onChangeExportBranding={store.setExportBranding}
+        storageMode={store.storageMode}
+        folderName={store.folderName}
+        folderNeedsReconnect={store.folderNeedsReconnect}
+        directoryPickerSupported={store.directoryPickerSupported}
+        storageEstimate={store.storageEstimate}
+        currentProjectBytes={store.currentProjectBytes}
+        persistenceStatus={store.persistenceStatus}
+        onChooseLocalFolder={() => void store.chooseLocalFolder()}
+        onSwitchToBrowserCache={() => void store.switchToBrowserCache()}
+        onReconnectFolder={() => void store.reconnectLocalFolder()}
+        onReloadFromFolder={() => void store.reloadFromLocalFolder()}
+        onRequestPersistentStorage={() => void store.requestPersistentStorage()}
+        onClearBrowserCache={() => void store.clearRecentSessions()}
         onNotify={store.notify}
       />
 

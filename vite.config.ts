@@ -60,6 +60,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'printballoon',
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm,gz}'],
           globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,

@@ -137,11 +137,18 @@ This document tracks architecture invariants, completed milestones, known browse
 
 ---
 
-## 6. Verification Checklist (Run Before Every Commit)
+## 6. Local-First & GitHub Workflow Compliance
+
+- **License & Git Identity:** Dual-licensed under **GNU AGPLv3** (`LICENSE`) + **Commercial License** (`@zadrian9` in `README.md`), with repo-local git author identity configured.
+- **PWA Cache & Auto-Update:** `vite.config.ts` sets `workbox.cacheId: 'printballoon'`, `skipWaiting: true`, `clientsClaim: true`, and `cleanupOutdatedCaches: true`, paired with `registerSW({ immediate: true, onRegisterError })` in `src/main.tsx` and `[hidden] { display: none !important; }` in `src/index.css`.
+- **Accessible 3-Tab Help Modal (`?`):** `ShortcutsModal.tsx` shares `WEBMCP_TOOL_NAMES` from `agentBridge.ts` as a single source of truth, displays a live `navigator.modelContext` status badge, supports `ArrowLeft`/`ArrowRight` tab switching, restores focus on close, and includes a clipboard fallback.
+- **Dual Local Storage, Storage Meter & Persistence Lock:** `persistence.ts` & `useProjectStore.ts` use a singleton IndexedDB connection (`DB_VERSION = 2`), `visibilitychange`/`pagehide` debounced save flushing, `BroadcastChannel` multi-tab sync, optional **Direct Local Folder** (`showDirectoryPicker`) with serialized per-ID writes (`assets/<id>.pdf` + `<id>.printballoon.json`) and `savedAt` reconciliation, a **Browser Cache Storage Bar**, and **Lock Offline Storage** (`navigator.storage.persist()`).
+
+## 7. Verification Checklist (Run Before Every Commit)
 
 ```bash
 npx tsc --noEmit                      # Zero strict TypeScript errors
-npm test                              # Vitest unit & integration suite (9 suites / 81 tests passing)
+npm test                              # Vitest unit & integration suite (10 suites / 88 tests passing)
 npm run cli -- parse "Ø25 H7"         # Local headless CLI smoke check
 npm run build                         # Confirm dist/index.html uses relative ./assets/ paths & emits sw.js + manifest.webmanifest
 ```

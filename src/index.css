@@ -7,6 +7,10 @@
 }
 
 @layer base {
+  [hidden] {
+    display: none !important;
+  }
+
   html,
   body,
   #root {

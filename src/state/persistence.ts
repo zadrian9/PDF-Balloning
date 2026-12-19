@@ -26,11 +26,44 @@ import {
 import { triggerFileDownload } from '../utils/exportExcel';
 
 const DB_NAME = 'printballoon_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_SESSIONS = 'sessions';
+const STORE_SETTINGS = 'settings';
+const DIRECTORY_HANDLE_KEY = 'localFolderHandle';
 const MAX_RECENT_SESSIONS = 12;
 const BRANDING_STORAGE_KEY = 'printballoon.exportBranding.v1';
+const STORAGE_MODE_KEY = 'printballoon.storageMode.v1';
+export const STORAGE_SYNC_CHANNEL = 'printballoon.sync.v1';
 const MAX_LOGO_DATA_URL_CHARS = 700_000;
+
+export type StorageMode = 'browser' | 'folder';
+
+export interface FileSystemDirectoryHandleLike {
+  name: string;
+  queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  getDirectoryHandle: (
+    name: string,
+    options?: { create?: boolean }
+  ) => Promise<FileSystemDirectoryHandleLike>;
+  getFileHandle: (
+    name: string,
+    options?: { create?: boolean }
+  ) => Promise<{
+    getFile: () => Promise<File>;
+    createWritable: () => Promise<{
+      write: (data: string | Uint8Array | Blob) => Promise<void>;
+      close: () => Promise<void>;
+      abort: () => Promise<void>;
+    }>;
+  }>;
+  removeEntry: (name: string, options?: { recursive?: boolean }) => Promise<void>;
+  values: () => AsyncIterable<{
+    kind: 'file' | 'directory';
+    name: string;
+    getFile?: () => Promise<File>;
+  }>;
+}
 
 /**
  * Validates and sanitizes ExportBrandingConfig — strictly allows PNG/JPEG base64
@@ -325,34 +358,55 @@ export function downloadProjectJson(params: {
 }
 
 // ---------------------------------------------------------------------------
-// IndexedDB Auto-Save & Recent Drawings (100% Local Browser Storage)
+// IndexedDB Auto-Save & Recent Drawings (Singleton Connection + Local Folder)
 // ---------------------------------------------------------------------------
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB is unavailable in this environment.'));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
-        const store = db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
-        store.createIndex('savedAt', 'savedAt', { unique: false });
+  if (!dbPromise) {
+    dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        dbPromise = null;
+        reject(new Error('IndexedDB is unavailable in this environment.'));
+        return;
       }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB.'));
-  });
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
+          const store = db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
+          store.createIndex('savedAt', 'savedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
+          db.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
+        }
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error ?? new Error('Failed to open IndexedDB.'));
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+    });
+  }
+  return dbPromise;
 }
 
 export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promise<void> {
-  let db: IDBDatabase | null = null;
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       const store = tx.objectStore(STORE_SESSIONS);
       // Store an isolated copy of pdfBytes so nothing can detach it
       store.put({
@@ -361,11 +415,12 @@ export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promi
       });
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted.'));
     });
 
-    // Prune older records beyond MAX_RECENT_SESSIONS using the active DB connection
+    // Prune older records beyond MAX_RECENT_SESSIONS using the singleton DB connection
     const allRecords = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
       const req = tx.objectStore(STORE_SESSIONS).getAll();
       req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
       req.onerror = () => reject(req.error);
@@ -374,7 +429,7 @@ export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promi
     if (sorted.length > MAX_RECENT_SESSIONS) {
       const toRemove = sorted.slice(MAX_RECENT_SESSIONS);
       await new Promise<void>((resolve, reject) => {
-        const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
+        const tx = db.transaction(STORE_SESSIONS, 'readwrite');
         const store = tx.objectStore(STORE_SESSIONS);
         for (const item of toRemove) {
           store.delete(item.id);
@@ -383,19 +438,22 @@ export async function saveSessionToIndexedDb(record: StoredSessionRecord): Promi
         tx.onerror = () => reject(tx.error);
       });
     }
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.code === 22)
+    ) {
+      throw err;
+    }
     // Gracefully degrade if private browsing blocks IndexedDB
-  } finally {
-    db?.close();
   }
 }
 
 export async function listRecentSessions(): Promise<RecentSessionSummary[]> {
-  let db: IDBDatabase | null = null;
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     const records = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.getAll();
       req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
@@ -414,19 +472,37 @@ export async function listRecentSessions(): Promise<RecentSessionSummary[]> {
       .sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
   } catch {
     return [];
-  } finally {
-    db?.close();
+  }
+}
+
+export async function listAllStoredSessionRecords(): Promise<StoredSessionRecord[]> {
+  try {
+    const db = await openDatabase();
+    const records = await new Promise<StoredSessionRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
+      const req = tx.objectStore(STORE_SESSIONS).getAll();
+      req.onsuccess = () => resolve((req.result as StoredSessionRecord[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    return records.map((record) => ({
+      ...record,
+      pdfBytes:
+        record.pdfBytes instanceof Uint8Array
+          ? record.pdfBytes
+          : new Uint8Array(record.pdfBytes as ArrayBufferLike),
+    }));
+  } catch {
+    return [];
   }
 }
 
 export async function loadSessionFromIndexedDb(
   id: string
 ): Promise<StoredSessionRecord | null> {
-  let db: IDBDatabase | null = null;
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     const record = await new Promise<StoredSessionRecord | undefined>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readonly');
+      const tx = db.transaction(STORE_SESSIONS, 'readonly');
       const store = tx.objectStore(STORE_SESSIONS);
       const req = store.get(id);
       req.onsuccess = () => resolve(req.result as StoredSessionRecord | undefined);
@@ -441,41 +517,329 @@ export async function loadSessionFromIndexedDb(
     return { ...record, pdfBytes: bytes };
   } catch {
     return null;
-  } finally {
-    db?.close();
   }
 }
 
 export async function deleteSessionFromIndexedDb(id: string): Promise<void> {
-  let db: IDBDatabase | null = null;
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
     // Ignore
-  } finally {
-    db?.close();
   }
 }
 
 export async function clearAllSessionsFromIndexedDb(): Promise<void> {
-  let db: IDBDatabase | null = null;
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db!.transaction(STORE_SESSIONS, 'readwrite');
+      const tx = db.transaction(STORE_SESSIONS, 'readwrite');
       tx.objectStore(STORE_SESSIONS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } catch {
     // Ignore
-  } finally {
-    db?.close();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Dual Storage Mode: Browser Cache vs. Direct Local Folder
+// ---------------------------------------------------------------------------
+
+export function isDirectoryPickerSupported(): boolean {
+  return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+}
+
+export function loadStorageMode(): StorageMode {
+  if (typeof window === 'undefined') return 'browser';
+  try {
+    const saved = window.localStorage.getItem(STORAGE_MODE_KEY);
+    return saved === 'folder' ? 'folder' : 'browser';
+  } catch {
+    return 'browser';
+  }
+}
+
+export function saveStorageMode(mode: StorageMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_MODE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function saveDirectoryHandleToIndexedDb(
+  handle: FileSystemDirectoryHandleLike
+): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      tx.objectStore(STORE_SETTINGS).put({ key: DIRECTORY_HANDLE_KEY, value: handle });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function loadDirectoryHandleFromIndexedDb(): Promise<FileSystemDirectoryHandleLike | null> {
+  try {
+    const db = await openDatabase();
+    const row = await new Promise<{ key: string; value?: FileSystemDirectoryHandleLike } | undefined>(
+      (resolve, reject) => {
+        const tx = db.transaction(STORE_SETTINGS, 'readonly');
+        const req = tx.objectStore(STORE_SETTINGS).get(DIRECTORY_HANDLE_KEY);
+        req.onsuccess = () =>
+          resolve(req.result as { key: string; value?: FileSystemDirectoryHandleLike } | undefined);
+        req.onerror = () => reject(req.error);
+      }
+    );
+    return row?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearDirectoryHandleFromIndexedDb(): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      tx.objectStore(STORE_SETTINGS).delete(DIRECTORY_HANDLE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+}
+
+export function sanitizeFolderFileId(id: string): string {
+  const cleaned = String(id).replace(/[/\\:*?"<>|]/g, '_').trim();
+  return cleaned || 'session';
+}
+
+interface FolderSessionEnvelope {
+  schemaVersion: number;
+  updatedAt: string;
+  id: string;
+  fileName: string;
+  savedAt: string;
+  currentPage: number;
+  pageCount: number;
+  balloonCount: number;
+  partNumber: string;
+  pdfAssetFile: string;
+  project: ProjectFileV1;
+}
+
+const folderWriteQueues = new Map<string, Promise<void>>();
+
+export function writeSessionToFolder(
+  dirHandle: FileSystemDirectoryHandleLike,
+  record: StoredSessionRecord
+): Promise<void> {
+  const safeId = sanitizeFolderFileId(record.id);
+  const prev = folderWriteQueues.get(safeId) ?? Promise.resolve();
+  const next = prev.then(async () => {
+    const assetsDir = await dirHandle.getDirectoryHandle('assets', { create: true });
+    const pdfFh = await assetsDir.getFileHandle(`${safeId}.pdf`, { create: true });
+    const pdfWritable = await pdfFh.createWritable();
+    try {
+      await pdfWritable.write(record.pdfBytes.slice());
+      await pdfWritable.close();
+    } catch (err) {
+      await pdfWritable.abort().catch(() => {});
+      throw err;
+    }
+
+    const envelope: FolderSessionEnvelope = {
+      schemaVersion: 1,
+      updatedAt: record.savedAt,
+      id: record.id,
+      fileName: record.fileName,
+      savedAt: record.savedAt,
+      currentPage: record.currentPage,
+      pageCount: record.pageCount,
+      balloonCount: record.balloonCount,
+      partNumber: record.partNumber,
+      pdfAssetFile: `assets/${safeId}.pdf`,
+      project: record.project,
+    };
+
+    const jsonFh = await dirHandle.getFileHandle(`${safeId}.printballoon.json`, { create: true });
+    const jsonWritable = await jsonFh.createWritable();
+    try {
+      await jsonWritable.write(JSON.stringify(envelope, null, 2));
+      await jsonWritable.close();
+    } catch (err) {
+      await jsonWritable.abort().catch(() => {});
+      throw err;
+    }
+  });
+
+  const tail = next.catch(() => {}).finally(() => {
+    if (folderWriteQueues.get(safeId) === tail) {
+      folderWriteQueues.delete(safeId);
+    }
+  });
+  folderWriteQueues.set(safeId, tail);
+  return next;
+}
+
+export async function deleteSessionFromFolder(
+  dirHandle: FileSystemDirectoryHandleLike,
+  id: string
+): Promise<void> {
+  const safeId = sanitizeFolderFileId(id);
+  try {
+    await dirHandle.removeEntry(`${safeId}.printballoon.json`);
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'NotFoundError')) {
+      throw err;
+    }
+  }
+  try {
+    const assetsDir = await dirHandle.getDirectoryHandle('assets', { create: false });
+    await assetsDir.removeEntry(`${safeId}.pdf`);
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'NotFoundError')) {
+      throw err;
+    }
+  }
+}
+
+export async function readSessionsFromFolder(
+  dirHandle: FileSystemDirectoryHandleLike
+): Promise<StoredSessionRecord[]> {
+  const results: StoredSessionRecord[] = [];
+  let assetsDir: FileSystemDirectoryHandleLike | null = null;
+  try {
+    assetsDir = await dirHandle.getDirectoryHandle('assets', { create: false });
+  } catch {
+    assetsDir = null;
+  }
+
+  for await (const entry of dirHandle.values()) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.printballoon.json')) {
+      continue;
+    }
+    try {
+      const fh = entry.getFile ? entry : await dirHandle.getFileHandle(entry.name);
+      const file = await fh.getFile!();
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as Partial<FolderSessionEnvelope>;
+      if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.project) {
+        continue;
+      }
+      const validatedProject = parseProjectJson(JSON.stringify(parsed.project));
+      const safeId = sanitizeFolderFileId(parsed.id);
+      let pdfBytes = new Uint8Array(0);
+      if (assetsDir) {
+        try {
+          const pdfFh = await assetsDir.getFileHandle(`${safeId}.pdf`, { create: false });
+          const pdfFile = await pdfFh.getFile();
+          pdfBytes = new Uint8Array(await pdfFile.arrayBuffer());
+        } catch {
+          // Missing asset PDF; keep record metadata or skip if empty
+        }
+      }
+      if (pdfBytes.byteLength === 0) {
+        continue;
+      }
+      const savedAt =
+        typeof parsed.updatedAt === 'string'
+          ? parsed.updatedAt
+          : typeof parsed.savedAt === 'string'
+            ? parsed.savedAt
+            : validatedProject.savedAt;
+      results.push({
+        id: String(parsed.id),
+        fileName: typeof parsed.fileName === 'string' ? parsed.fileName : validatedProject.fileName,
+        savedAt,
+        currentPage:
+          typeof parsed.currentPage === 'number' && parsed.currentPage >= 1
+            ? Math.floor(parsed.currentPage)
+            : 1,
+        pageCount:
+          typeof parsed.pageCount === 'number' && parsed.pageCount >= 1
+            ? Math.floor(parsed.pageCount)
+            : 1,
+        balloonCount: validatedProject.balloons.length,
+        partNumber:
+          typeof parsed.partNumber === 'string'
+            ? parsed.partNumber
+            : validatedProject.fairHeader.partNumber,
+        pdfBytes,
+        project: validatedProject,
+      });
+    } catch {
+      // Survive malformed or unreadable JSON files without aborting directory scan
+    }
+  }
+
+  return results.sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
+}
+
+export function reconcileSessionsByTimestamp(
+  localRecords: StoredSessionRecord[],
+  folderRecords: StoredSessionRecord[]
+): {
+  merged: StoredSessionRecord[];
+  toWriteToFolder: StoredSessionRecord[];
+  toWriteToLocal: StoredSessionRecord[];
+} {
+  const byId = new Map<string, StoredSessionRecord>();
+  const toWriteToFolder: StoredSessionRecord[] = [];
+  const toWriteToLocal: StoredSessionRecord[] = [];
+
+  const localMap = new Map(localRecords.map((r) => [r.id, r]));
+  const folderMap = new Map(folderRecords.map((r) => [r.id, r]));
+
+  for (const local of localRecords) {
+    const remote = folderMap.get(local.id);
+    if (!remote) {
+      byId.set(local.id, local);
+      toWriteToFolder.push(local);
+    } else if (local.savedAt >= remote.savedAt) {
+      byId.set(local.id, local);
+      if (local.savedAt > remote.savedAt) {
+        toWriteToFolder.push(local);
+      }
+    } else {
+      byId.set(remote.id, remote);
+      toWriteToLocal.push(remote);
+    }
+  }
+
+  for (const remote of folderRecords) {
+    if (!localMap.has(remote.id)) {
+      byId.set(remote.id, remote);
+      toWriteToLocal.push(remote);
+    }
+  }
+
+  const merged = Array.from(byId.values()).sort((a, b) => (b.savedAt > a.savedAt ? 1 : -1));
+  return { merged, toWriteToFolder, toWriteToLocal };
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }

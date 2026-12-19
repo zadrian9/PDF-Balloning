@@ -65,14 +65,28 @@ import {
 } from '../utils/pdfEngine';
 import {
   clearAllSessionsFromIndexedDb,
+  clearDirectoryHandleFromIndexedDb,
+  deleteSessionFromFolder,
   deleteSessionFromIndexedDb,
+  isDirectoryPickerSupported,
+  listAllStoredSessionRecords,
   listRecentSessions,
+  loadDirectoryHandleFromIndexedDb,
   loadSavedExportBranding,
   loadSessionFromIndexedDb,
+  loadStorageMode,
   parseProjectJson,
+  readSessionsFromFolder,
+  reconcileSessionsByTimestamp,
   sanitizeExportBranding,
+  saveDirectoryHandleToIndexedDb,
   saveExportBrandingToStorage,
   saveSessionToIndexedDb,
+  saveStorageMode,
+  STORAGE_SYNC_CHANNEL,
+  writeSessionToFolder,
+  type FileSystemDirectoryHandleLike,
+  type StorageMode,
 } from './persistence';
 import {
   BUILT_IN_BALLOON_PRESETS,
@@ -88,6 +102,15 @@ export interface ToastNotice {
   id: number;
   tone: 'info' | 'success' | 'warning' | 'error';
   message: string;
+}
+
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'cached-disconnected';
+export type PersistenceStatus = 'persisted' | 'best-effort' | 'unavailable';
+
+export interface StorageEstimateInfo {
+  usage: number;
+  quota: number;
+  supported: boolean;
 }
 
 interface HistorySnapshot {
@@ -221,10 +244,29 @@ export function useProjectStore() {
   const revisionCloudsRef = useRef(revisionClouds);
   revisionCloudsRef.current = revisionClouds;
 
-  // IndexedDB crash recovery & recent drawings
+  // IndexedDB crash recovery, Direct Local Folder & storage meter
   const [recentSessions, setRecentSessions] = useState<RecentSessionSummary[]>([]);
   const [resumeCandidate, setResumeCandidate] = useState<RecentSessionSummary | null>(null);
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+  const [storageMode, setStorageMode] = useState<StorageMode>(() => loadStorageMode());
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [folderNeedsReconnect, setFolderNeedsReconnect] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [storageEstimate, setStorageEstimate] = useState<StorageEstimateInfo>({
+    usage: 0,
+    quota: 0,
+    supported: typeof navigator !== 'undefined' && Boolean(navigator.storage?.estimate),
+  });
+  const [currentProjectBytes, setCurrentProjectBytes] = useState<number>(0);
+  const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatus>('unavailable');
+  const dirHandleRef = useRef<FileSystemDirectoryHandleLike | null>(null);
+  const storageModeRef = useRef<StorageMode>(storageMode);
+  storageModeRef.current = storageMode;
+  const folderNeedsReconnectRef = useRef<boolean>(folderNeedsReconnect);
+  folderNeedsReconnectRef.current = folderNeedsReconnect;
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const pendingSaveFnRef = useRef<(() => Promise<void>) | null>(null);
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
   // Workspace UX state
   const [tool, setTool] = useState<ToolMode>('box');
@@ -262,39 +304,33 @@ export function useProjectStore() {
     }
   }, [theme]);
 
-  // Load recent sessions from IndexedDB on boot
-  useEffect(() => {
-    let active = true;
-    listRecentSessions().then((list) => {
-      if (!active) return;
-      setRecentSessions(list);
-      if (list.length > 0) {
-        setResumeCandidate(list[0]);
-      }
-    });
-    return () => {
-      active = false;
-    };
+  const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
+    const id = Date.now();
+    setToast({ id, tone, message });
+    setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+    }, 4200);
   }, []);
 
-  // Debounced (~1s) IndexedDB auto-save whenever document or project data changes
-  useEffect(() => {
-    if (!originalPdfBytes || !fileName) return;
+  const broadcastSync = useCallback(
+    (type: 'sessions-updated' | 'storage-mode-changed') => {
+      try {
+        syncChannelRef.current?.postMessage({ type });
+      } catch {
+        // Ignore closed or unsupported BroadcastChannel
+      }
+    },
+    []
+  );
 
-    const timer = window.setTimeout(async () => {
-      const savedAt = new Date().toISOString();
-      await saveSessionToIndexedDb({
-        id: sessionId,
-        fileName,
-        savedAt,
-        currentPage,
-        pageCount,
-        balloonCount: balloons.length,
-        partNumber: fairHeader.partNumber,
-        pdfBytes: originalPdfBytes,
-          project: {
+  const refreshStorageMetrics = useCallback(
+    async (explicitProjectBytes?: number) => {
+      if (typeof explicitProjectBytes === 'number') {
+        setCurrentProjectBytes(explicitProjectBytes);
+      } else if (originalPdfBytes) {
+        const jsonBytes = new Blob([
+          JSON.stringify({
             version: 1,
-            savedAt,
             fileName,
             fairHeader,
             fairForm1,
@@ -307,39 +343,305 @@ export function useProjectStore() {
             numbering,
             balloons,
             revisionClouds,
-          },
-        });
-        setLastAutoSavedAt(savedAt);
-        const list = await listRecentSessions();
-        setRecentSessions(list);
-      }, 1000);
+          }),
+        ]).size;
+        setCurrentProjectBytes(jsonBytes + originalPdfBytes.byteLength);
+      } else {
+        setCurrentProjectBytes(0);
+      }
 
-      return () => window.clearTimeout(timer);
-    }, [
-      sessionId,
-      originalPdfBytes,
-      fileName,
-      currentPage,
-      pageCount,
-      fairHeader,
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        try {
+          const est = await navigator.storage.estimate();
+          setStorageEstimate({
+            usage: typeof est.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0,
+            quota: typeof est.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0,
+            supported: true,
+          });
+        } catch {
+          setStorageEstimate({ usage: 0, quota: 0, supported: false });
+        }
+      } else {
+        setStorageEstimate({ usage: 0, quota: 0, supported: false });
+      }
+    },
+    [
+      balloonStyle,
+      balloons,
+      exportBranding,
       fairForm1,
       fairForm2,
+      fairHeader,
+      fileName,
+      numbering,
+      originalPdfBytes,
+      revisionClouds,
       shopTemplate,
       tolerances,
       zoneGrid,
-      balloonStyle,
-      exportBranding,
-      numbering,
-      balloons,
-      revisionClouds,
-    ]);
+    ]
+  );
 
-  const notify = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
-    const id = Date.now();
-    setToast({ id, tone, message });
-    setTimeout(() => {
-      setToast((prev) => (prev && prev.id === id ? null : prev));
-    }, 4200);
+  const refreshPersistenceStatus = useCallback(async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.storage ||
+      !navigator.storage.persisted ||
+      !navigator.storage.persist
+    ) {
+      setPersistenceStatus('unavailable');
+      return;
+    }
+    try {
+      const persisted = await navigator.storage.persisted();
+      setPersistenceStatus(persisted ? 'persisted' : 'best-effort');
+    } catch {
+      setPersistenceStatus('unavailable');
+    }
+  }, []);
+
+  const fallbackToBrowserFromStaleFolder = useCallback(async () => {
+    dirHandleRef.current = null;
+    setFolderName(null);
+    setFolderNeedsReconnect(false);
+    setStorageMode('browser');
+    saveStorageMode('browser');
+    setSaveStatus('saved');
+    await clearDirectoryHandleFromIndexedDb();
+    broadcastSync('storage-mode-changed');
+    notify(
+      'Linked local folder could not be found (moved or deleted). Switched back to Browser Cache.',
+      'warning'
+    );
+  }, [broadcastSync, notify]);
+
+  // Load recent sessions, persistence status, storage metrics & folder handle on boot
+  useEffect(() => {
+    let active = true;
+    void refreshPersistenceStatus();
+    void refreshStorageMetrics();
+
+    listRecentSessions().then((list) => {
+      if (!active) return;
+      setRecentSessions(list);
+      if (list.length > 0) {
+        setResumeCandidate(list[0]);
+      }
+    });
+
+    if (loadStorageMode() === 'folder') {
+      void loadDirectoryHandleFromIndexedDb().then(async (handle) => {
+        if (!active) return;
+        if (!handle) {
+          setStorageMode('browser');
+          saveStorageMode('browser');
+          return;
+        }
+        dirHandleRef.current = handle;
+        setFolderName(handle.name);
+        try {
+          const perm = handle.queryPermission
+            ? await handle.queryPermission({ mode: 'readwrite' })
+            : 'granted';
+          if (!active) return;
+          if (perm === 'granted') {
+            setFolderNeedsReconnect(false);
+            setSaveStatus('saved');
+          } else {
+            setFolderNeedsReconnect(true);
+            setSaveStatus('cached-disconnected');
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'NotFoundError') {
+            await fallbackToBrowserFromStaleFolder();
+          } else {
+            setFolderNeedsReconnect(true);
+            setSaveStatus('cached-disconnected');
+          }
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Multi-tab sync via BroadcastChannel
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(STORAGE_SYNC_CHANNEL);
+    syncChannelRef.current = ch;
+    ch.onmessage = (ev: MessageEvent<{ type?: string }>) => {
+      if (ev.data?.type === 'sessions-updated') {
+        void listRecentSessions().then((list) => setRecentSessions(list));
+      } else if (ev.data?.type === 'storage-mode-changed') {
+        const nextMode = loadStorageMode();
+        setStorageMode(nextMode);
+        if (nextMode === 'browser') {
+          dirHandleRef.current = null;
+          setFolderName(null);
+          setFolderNeedsReconnect(false);
+        }
+      }
+    };
+    return () => {
+      ch.close();
+      if (syncChannelRef.current === ch) {
+        syncChannelRef.current = null;
+      }
+    };
+  }, []);
+
+  // Debounced (~300ms) IndexedDB + optional Direct Local Folder auto-save with lifecycle flush
+  useEffect(() => {
+    if (!originalPdfBytes || !fileName) return;
+
+    const executeSave = async () => {
+      setSaveStatus('saving');
+      const savedAt = new Date().toISOString();
+      const project = {
+        version: 1 as const,
+        savedAt,
+        fileName,
+        fairHeader,
+        fairForm1,
+        fairForm2,
+        shopTemplate,
+        tolerances,
+        zoneGrid,
+        balloonStyle,
+        exportBranding,
+        numbering,
+        balloons,
+        revisionClouds,
+      };
+      const record = {
+        id: sessionId,
+        fileName,
+        savedAt,
+        currentPage,
+        pageCount,
+        balloonCount: balloons.length,
+        partNumber: fairHeader.partNumber,
+        pdfBytes: originalPdfBytes,
+        project,
+      };
+
+      try {
+        await saveSessionToIndexedDb(record);
+      } catch (err) {
+        if (
+          err instanceof DOMException &&
+          (err.name === 'QuotaExceededError' || err.code === 22)
+        ) {
+          notify(
+            'Browser storage quota exceeded! Export your project (.balloon.json) or clear old recent drawings in Settings.',
+            'error'
+          );
+        }
+      }
+
+      let wroteFolder = false;
+      if (
+        storageModeRef.current === 'folder' &&
+        dirHandleRef.current &&
+        !folderNeedsReconnectRef.current
+      ) {
+        try {
+          await writeSessionToFolder(dirHandleRef.current, record);
+          wroteFolder = true;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'NotFoundError') {
+            await fallbackToBrowserFromStaleFolder();
+          } else {
+            setFolderNeedsReconnect(true);
+            setSaveStatus('cached-disconnected');
+          }
+        }
+      }
+
+      setLastAutoSavedAt(savedAt);
+      if (storageModeRef.current === 'folder' && !wroteFolder) {
+        setSaveStatus('cached-disconnected');
+      } else {
+        setSaveStatus('saved');
+      }
+
+      const projectSize =
+        new Blob([JSON.stringify(project)]).size + originalPdfBytes.byteLength;
+      await refreshStorageMetrics(projectSize);
+
+      const list = await listRecentSessions();
+      setRecentSessions(list);
+      broadcastSync('sessions-updated');
+    };
+
+    pendingSaveFnRef.current = executeSave;
+    const timer = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      const fn = pendingSaveFnRef.current;
+      pendingSaveFnRef.current = null;
+      if (fn) void fn();
+    }, 350);
+    pendingSaveTimerRef.current = timer;
+
+    return () => {
+      window.clearTimeout(timer);
+      if (pendingSaveTimerRef.current === timer) {
+        pendingSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    sessionId,
+    originalPdfBytes,
+    fileName,
+    currentPage,
+    pageCount,
+    fairHeader,
+    fairForm1,
+    fairForm2,
+    shopTemplate,
+    tolerances,
+    zoneGrid,
+    balloonStyle,
+    exportBranding,
+    numbering,
+    balloons,
+    revisionClouds,
+    broadcastSync,
+    fallbackToBrowserFromStaleFolder,
+    notify,
+    refreshStorageMetrics,
+  ]);
+
+  // Flush pending debounced save on tab hide or page unload
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+      const fn = pendingSaveFnRef.current;
+      pendingSaveFnRef.current = null;
+      if (fn) {
+        void fn();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flushPendingSave);
+    };
   }, []);
 
   const syncHistoryMeta = useCallback(() => {
@@ -700,19 +1002,193 @@ export function useProjectStore() {
     [clearHistory, loadBytesIntoViewer, notify, setExportBranding]
   );
 
-  const removeRecentSession = useCallback(async (id: string) => {
-    await deleteSessionFromIndexedDb(id);
-    const list = await listRecentSessions();
-    setRecentSessions(list);
-    setResumeCandidate((prev) => (prev?.id === id ? list[0] ?? null : prev));
-  }, []);
+  const removeRecentSession = useCallback(
+    async (id: string) => {
+      await deleteSessionFromIndexedDb(id);
+      if (
+        storageModeRef.current === 'folder' &&
+        dirHandleRef.current &&
+        !folderNeedsReconnectRef.current
+      ) {
+        try {
+          await deleteSessionFromFolder(dirHandleRef.current, id);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'NotFoundError') {
+            await fallbackToBrowserFromStaleFolder();
+          }
+        }
+      }
+      const list = await listRecentSessions();
+      setRecentSessions(list);
+      setResumeCandidate((prev) => (prev?.id === id ? list[0] ?? null : prev));
+      await refreshStorageMetrics();
+      broadcastSync('sessions-updated');
+    },
+    [broadcastSync, fallbackToBrowserFromStaleFolder, refreshStorageMetrics]
+  );
 
   const clearRecentSessions = useCallback(async () => {
     await clearAllSessionsFromIndexedDb();
     setRecentSessions([]);
     setResumeCandidate(null);
-    notify('Cleared local recent drawings from IndexedDB.', 'info');
-  }, [notify]);
+    await refreshStorageMetrics();
+    broadcastSync('sessions-updated');
+    notify(
+      'Cleared browser IndexedDB cache. Any files saved in a linked Direct Local Folder were untouched.',
+      'info'
+    );
+  }, [broadcastSync, notify, refreshStorageMetrics]);
+
+  const reconcileAndSyncWithFolder = useCallback(
+    async (handle: FileSystemDirectoryHandleLike, modeLabel: string) => {
+      try {
+        const [localRecords, folderRecords] = await Promise.all([
+          listAllStoredSessionRecords(),
+          readSessionsFromFolder(handle),
+        ]);
+        const { toWriteToFolder, toWriteToLocal } = reconcileSessionsByTimestamp(
+          localRecords,
+          folderRecords
+        );
+        for (const rec of toWriteToLocal) {
+          await saveSessionToIndexedDb(rec);
+        }
+        for (const rec of toWriteToFolder) {
+          await writeSessionToFolder(handle, rec);
+        }
+        const list = await listRecentSessions();
+        setRecentSessions(list);
+        await refreshStorageMetrics();
+        broadcastSync('sessions-updated');
+        notify(
+          `${modeLabel}: synced ${toWriteToLocal.length} from folder and ${toWriteToFolder.length} to folder.`,
+          'success'
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') {
+          await fallbackToBrowserFromStaleFolder();
+        } else {
+          notify(
+            err instanceof Error ? err.message : 'Unable to sync with local folder.',
+            'error'
+          );
+        }
+      }
+    },
+    [broadcastSync, fallbackToBrowserFromStaleFolder, notify, refreshStorageMetrics]
+  );
+
+  const chooseLocalFolder = useCallback(async () => {
+    if (!isDirectoryPickerSupported()) {
+      notify(
+        'Direct Local Folder requires Chrome or Edge desktop. Continuing with Browser Cache (IndexedDB).',
+        'warning'
+      );
+      return;
+    }
+    try {
+      const picker = (
+        window as unknown as {
+          showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandleLike>;
+        }
+      ).showDirectoryPicker;
+      const handle = await picker({ mode: 'readwrite' });
+      dirHandleRef.current = handle;
+      setFolderName(handle.name);
+      setFolderNeedsReconnect(false);
+      setStorageMode('folder');
+      saveStorageMode('folder');
+      setSaveStatus('saved');
+      await saveDirectoryHandleToIndexedDb(handle);
+      broadcastSync('storage-mode-changed');
+      await reconcileAndSyncWithFolder(handle, `Connected "${handle.name}"`);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      notify(
+        err instanceof Error ? err.message : 'Could not open local folder.',
+        'error'
+      );
+    }
+  }, [broadcastSync, notify, reconcileAndSyncWithFolder]);
+
+  const switchToBrowserCache = useCallback(async () => {
+    dirHandleRef.current = null;
+    setFolderName(null);
+    setFolderNeedsReconnect(false);
+    setStorageMode('browser');
+    saveStorageMode('browser');
+    setSaveStatus('saved');
+    await clearDirectoryHandleFromIndexedDb();
+    broadcastSync('storage-mode-changed');
+    notify('Switched to Browser Cache (IndexedDB).', 'info');
+  }, [broadcastSync, notify]);
+
+  const reconnectLocalFolder = useCallback(async () => {
+    const handle = dirHandleRef.current ?? (await loadDirectoryHandleFromIndexedDb());
+    if (!handle) {
+      await chooseLocalFolder();
+      return;
+    }
+    try {
+      const perm = handle.requestPermission
+        ? await handle.requestPermission({ mode: 'readwrite' })
+        : 'granted';
+      if (perm === 'granted') {
+        dirHandleRef.current = handle;
+        setFolderName(handle.name);
+        setFolderNeedsReconnect(false);
+        setSaveStatus('saved');
+        await reconcileAndSyncWithFolder(handle, `Reconnected "${handle.name}"`);
+      } else {
+        notify('Folder write permission was not granted. Edits remain cached in IndexedDB.', 'warning');
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError') {
+        await fallbackToBrowserFromStaleFolder();
+      } else {
+        notify(
+          err instanceof Error ? err.message : 'Failed to reconnect local folder.',
+          'error'
+        );
+      }
+    }
+  }, [chooseLocalFolder, fallbackToBrowserFromStaleFolder, notify, reconcileAndSyncWithFolder]);
+
+  const reloadFromLocalFolder = useCallback(async () => {
+    const handle = dirHandleRef.current;
+    if (!handle || folderNeedsReconnectRef.current) {
+      await reconnectLocalFolder();
+      return;
+    }
+    await reconcileAndSyncWithFolder(handle, `Reloaded "${handle.name}"`);
+  }, [reconnectLocalFolder, reconcileAndSyncWithFolder]);
+
+  const requestPersistentStorage = useCallback(async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.storage?.persist
+    ) {
+      setPersistenceStatus('unavailable');
+      notify('Persistent storage API is unavailable in this browser.', 'warning');
+      return;
+    }
+    try {
+      const granted = await navigator.storage.persist();
+      await refreshPersistenceStatus();
+      if (granted) {
+        notify('Offline storage locked — browser will not auto-evict your data.', 'success');
+      } else {
+        notify(
+          'Browser kept best-effort mode. Install as a PWA, bookmark this app, or use Direct Local Folder.',
+          'warning'
+        );
+      }
+    } catch {
+      notify('Unable to lock offline storage in this browser context.', 'warning');
+    }
+  }, [notify, refreshPersistenceStatus]);
 
   const loadProjectJsonText = useCallback(
     (text: string, sourceLabel = 'project.balloon.json') => {
@@ -1914,7 +2390,7 @@ export function useProjectStore() {
     undo,
     redo,
 
-    // IndexedDB Recovery & Recents
+    // IndexedDB Recovery, Dual Storage, Storage Meter & Persistence Lock
     recentSessions,
     resumeCandidate,
     dismissResumeCandidate: () => setResumeCandidate(null),
@@ -1922,6 +2398,19 @@ export function useProjectStore() {
     removeRecentSession,
     clearRecentSessions,
     lastAutoSavedAt,
+    storageMode,
+    folderName,
+    folderNeedsReconnect,
+    saveStatus,
+    storageEstimate,
+    currentProjectBytes,
+    persistenceStatus,
+    directoryPickerSupported: isDirectoryPickerSupported(),
+    chooseLocalFolder,
+    switchToBrowserCache,
+    reconnectLocalFolder,
+    reloadFromLocalFolder,
+    requestPersistentStorage,
 
     // Workspace UI
     tool,

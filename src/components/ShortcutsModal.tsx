@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Bot,
@@ -10,6 +10,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { WEBMCP_TOOL_NAMES } from '../utils/agentBridge';
 
 interface ShortcutsModalProps {
   isOpen: boolean;
@@ -89,25 +90,14 @@ const PARSER_EXAMPLES = [
   { category: 'European Comma Decimals', sample: '12,5 ±0,1  (supported in both callouts and manual measurements)' },
 ];
 
-const WEBMCP_TOOLS = [
-  'printballoon_get_state',
-  'printballoon_load_sample',
-  'printballoon_parse_callout',
-  'printballoon_add_balloon',
-  'printballoon_update_balloon',
-  'printballoon_record_measurement',
-  'printballoon_import_cmm_csv',
-  'printballoon_audit_fair',
-  'printballoon_set_fair_header',
-  'printballoon_export_json',
-];
+const HELP_TABS: readonly HelpTab[] = ['general', 'shortcuts', 'agents'];
 
 const BROWSER_API_SNIPPET = `// Available in DevTools or browser AI agents:
 window.printBalloon.getState();
 window.printBalloon.parseCallout('Ø25 H7');
 window.printBalloon.addBalloon({ x: 0.35, y: 0.42, requirement: '4X Ø.250 +.002/-.001' });
 window.printBalloon.bulkUpdateBalloons(['1', '2'], { designator: 'Critical', tooling: 'CMM' });
-window.printBalloon.setExportBranding({ watermarkText: 'CONTROLLED COPY', watermarkOnDrawingPdf: true });
+window.printBalloon.setExportBranding({ watermarkText: 'CONTROLLED COPY', watermarkApplyToBalloonedPdf: true });
 window.printBalloon.recordMeasurement('1', '0.2512');
 window.printBalloon.runReadinessAudit();`;
 
@@ -204,24 +194,82 @@ const CopyableCodeBlock: React.FC<{
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose }) => {
   const [activeTab, setActiveTab] = useState<HelpTab>('general');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const tabRefs = useRef<Record<HelpTab, HTMLButtonElement | null>>({
+    general: null,
+    shortcuts: null,
+    agents: null,
+  });
 
   useEffect(() => {
-    if (!isOpen) {
+    if (isOpen && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (!isOpen && wasOpenRef.current) {
       setCopiedId(null);
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen]);
 
   if (!isOpen) return null;
 
+  const isWebMcpActive =
+    typeof navigator !== 'undefined' &&
+    typeof (navigator as Navigator & { modelContext?: { registerTool?: unknown } }).modelContext
+      ?.registerTool === 'function';
+
+  const markCopied = (id: string) => {
+    setCopiedId(id);
+    window.setTimeout(() => {
+      setCopiedId((curr) => (curr === id ? null : curr));
+    }, 1800);
+  };
+
+  const fallbackCopyText = (text: string): boolean => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const handleCopy = (id: string, text: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(() => {
-        setCopiedId(id);
-        window.setTimeout(() => {
-          setCopiedId((curr) => (curr === id ? null : curr));
-        }, 1800);
-      });
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => markCopied(id))
+        .catch(() => {
+          if (fallbackCopyText(text)) markCopied(id);
+        });
+    } else if (fallbackCopyText(text)) {
+      markCopied(id);
     }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, current: HelpTab) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const idx = HELP_TABS.indexOf(current);
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % HELP_TABS.length
+        : (idx - 1 + HELP_TABS.length) % HELP_TABS.length;
+    const nextTab = HELP_TABS[nextIdx];
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   };
 
   const tabClass = (tab: HelpTab) =>
@@ -236,7 +284,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="PrintBalloon Help and Reference"
+      aria-labelledby="help-modal-title"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -247,7 +295,10 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
           <div className="flex items-center gap-2">
             <HelpCircle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h2
+                id="help-modal-title"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+              >
                 Help &amp; Reference
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -272,30 +323,51 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
           aria-label="Help sections"
         >
           <button
+            ref={(el) => {
+              tabRefs.current.general = el;
+            }}
+            id="help-tab-general"
             type="button"
             role="tab"
             aria-selected={activeTab === 'general'}
+            aria-controls="help-panel-general"
+            tabIndex={activeTab === 'general' ? 0 : -1}
             onClick={() => setActiveTab('general')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'general')}
             className={tabClass('general')}
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span>General Use</span>
           </button>
           <button
+            ref={(el) => {
+              tabRefs.current.shortcuts = el;
+            }}
+            id="help-tab-shortcuts"
             type="button"
             role="tab"
             aria-selected={activeTab === 'shortcuts'}
+            aria-controls="help-panel-shortcuts"
+            tabIndex={activeTab === 'shortcuts' ? 0 : -1}
             onClick={() => setActiveTab('shortcuts')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'shortcuts')}
             className={tabClass('shortcuts')}
           >
             <Keyboard className="w-3.5 h-3.5" />
             <span>Keyboard Shortcuts</span>
           </button>
           <button
+            ref={(el) => {
+              tabRefs.current.agents = el;
+            }}
+            id="help-tab-agents"
             type="button"
             role="tab"
             aria-selected={activeTab === 'agents'}
+            aria-controls="help-panel-agents"
+            tabIndex={activeTab === 'agents' ? 0 : -1}
             onClick={() => setActiveTab('agents')}
+            onKeyDown={(e) => handleTabKeyDown(e, 'agents')}
             className={tabClass('agents')}
           >
             <Bot className="w-3.5 h-3.5" />
@@ -304,16 +376,21 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div
+          id={`help-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`help-tab-${activeTab}`}
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
+        >
           {activeTab === 'general' && (
             <>
               <div className="flex items-start gap-2.5 p-3 rounded-md bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/70 text-xs">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-emerald-900 dark:text-emerald-200 leading-relaxed">
                   <span className="font-semibold">100% Local &amp; Air-Gapped:</span> Your prints,
-                  OCR crops, and AS9102 inspection data stay inside your browser—nothing is uploaded
-                  to external servers. Active work auto-saves locally to IndexedDB for instant
-                  crash recovery.
+                  OCR crops, and AS9102 inspection data stay on your device—nothing is uploaded to
+                  external servers. Active work auto-saves locally to IndexedDB Browser Cache or an
+                  optional Direct Local Folder for instant crash recovery.
                 </div>
               </div>
 
@@ -431,12 +508,30 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
                   copiedId={copiedId}
                   onCopy={handleCopy}
                 />
-                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-3 space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                    Registered WebMCP Tools (<code className="font-mono">navigator.modelContext</code>):
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                      Registered WebMCP Tools (<code className="font-mono">navigator.modelContext</code>):
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                        isWebMcpActive
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isWebMcpActive ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
+                      {isWebMcpActive
+                        ? 'WebMCP Active (navigator.modelContext)'
+                        : 'window.printBalloon Fallback'}
+                    </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {WEBMCP_TOOLS.map((toolName) => (
+                    {WEBMCP_TOOL_NAMES.map((toolName) => (
                       <code
                         key={toolName}
                         className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"

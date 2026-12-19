@@ -135,3 +135,12 @@ The workflow automatically runs TypeScript checking, the Vitest test suite, and 
 - **PDF & OCR:** `pdfjs-dist` (legacy worker build), `pdf-lib`, self-hosted `tesseract.js` WASM
 - **Exports & Archiving:** `exceljs`, `jszip`
 - **Testing:** Vitest
+
+---
+
+## License
+
+PrintBalloon is dual-licensed:
+
+- **Open Source:** [GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)
+- **Commercial License:** Proprietary or closed-source commercial use requires a separate commercial license—please contact `@zadrian9`.
