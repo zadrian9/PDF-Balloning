@@ -11,7 +11,7 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 - **Zero backend & zero uploads:** Every PDF render, text extraction, OCR crop, Excel export, PDF stamp, and ZIP archive runs locally in your browser.
 - **No external API calls or CDNs:** Fonts, PDF.js workers, and Tesseract WASM/English OCR assets (`public/ocr/`) are self-hosted and bundled into the static app.
 - **Offline-first PWA:** Installable as a standalone desktop or tablet app and fully functional with network access disabled after first load.
-- **Local crash recovery:** Work-in-progress sessions auto-save locally to IndexedDB and can be exported/reloaded as portable `.balloon.json` files.
+- **Dual local storage & crash recovery:** Choose **Browser Cache (IndexedDB)** or **Direct Local Folder** (File System Access API with timestamp reconciliation, Storage Usage Meter, and **Lock Offline Storage**), or import/export portable `.balloon.json` files with Merge-vs-Replace support.
 
 ---
 
@@ -34,7 +34,7 @@ Open CAD-exported vector PDFs or scanned raster engineering prints, capture dime
 - **Title-Block Auto-Extractor:** Reads Part Number, Part Name, Drawing Number, Revision, Material, and Finish/Special Process from vector PDF title blocks to pre-fill AS9102 Form 1 & Form 2.
 
 ### Shop-Floor Inspection & QA Readiness
-- **Dual-Mode Table & Multi-Row Bulk Edit:** Switch between **AS9102 Form 3** (Fields 1–12) and a customizable **Shop Sheet** (`N = 1, 3, 5, 10` samples) with live `PASS`/`FAIL` badges, out-of-tolerance highlighting, Quality Summary filter chips (`All`, `Unmeasured`, `Failed`, `Critical/Key`, `Delta`), and a contextual **Bulk Edit Bar** (`Shift+Click` or `Select N` filtered rows) to update Designator, Tooling, or Delta Status across multiple characteristics in one undoable step.
+- **Dual-Mode Table, Bulk Edit & Large-Assembly Pagination:** Switch between **AS9102 Form 3** (Fields 1–12) and a customizable **Shop Sheet** (`N = 1, 3, 5, 10` samples) with live `PASS`/`FAIL` badges, out-of-tolerance highlighting, Quality Summary filter chips (`All`, `Unmeasured`, `Failed`, `Critical/Key`, `Delta`), automatic 100-row pagination (with `Show All`) for 500+ characteristic prints, and a contextual **Bulk Edit Bar** (`Shift+Click` or `Select N` filtered rows) to update Designator, Tooling, or Delta Status across multiple characteristics in one undoable step.
 - **USB Digital Gage / Rapid Inspection Mode:** Toggle **Gage Mode** to stream readings from keyboard-wedge calipers or micrometers—pressing `Enter` (`Shift+Enter` for previous) advances to the next measurement cell and automatically centers the next balloon on the print.
 - **CMM / Gage CSV Import:** Import CSV/TSV inspection exports (CMM, Keyence, Mitutoyo) matched by Characteristic Number directly into Form 3 and Shop sample columns.
 - **Pre-Export FAIR Readiness Audit:** Checks Form 1–2 completeness, Partial FAI justification, duplicate/blank/skipped balloon numbers, `FAIL` readings missing NCR #, unmeasured Critical/Key/Safety characteristics, and Form 1 Field 19 conflicts with click-to-jump navigation.

@@ -17,6 +17,7 @@ import type {
   NumberingConfig,
 } from '../types';
 import { evaluateFairReadiness, type FairReadinessIssue } from '../utils/fairReadiness';
+import { useRestoreFocus } from '../hooks/useRestoreFocus';
 
 interface FairReadinessModalProps {
   isOpen: boolean;
@@ -49,6 +50,7 @@ export const FairReadinessModal: React.FC<FairReadinessModalProps> = ({
   onExportPdfReport,
   onExportFullPackageZip,
 }) => {
+  useRestoreFocus(isOpen);
   const [filter, setFilter] = useState<'all' | 'error' | 'warning'>('all');
 
   const report = useMemo(

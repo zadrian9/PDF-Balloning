@@ -5,12 +5,19 @@ import {
   deleteSessionFromFolder,
   formatBytes,
   mergeImportedProject,
+  parseProjectJson,
   readSessionsFromFolder,
   reconcileSessionsByTimestamp,
   sanitizeFolderFileId,
   writeSessionToFolder,
   type FileSystemDirectoryHandleLike,
 } from '../../state/persistence';
+import { resolveSafeMcpPath } from '../../cli/printballoon-mcp';
+import {
+  generateAs9102FullFairWorkbook,
+  generateShopSheetWorkbook,
+} from '../exportExcel';
+import { generatePrintableFairPdfReport } from '../exportPdfReport';
 import {
   DEFAULT_BALLOON_STYLE,
   DEFAULT_FAIR_HEADER,
@@ -306,5 +313,77 @@ describe('github-localfirst-workflow Static Compliance Checks', () => {
       majorCapabilities: string[];
     };
     expect(metadata.majorCapabilities).toEqual([]);
+  });
+
+  it('sanitizes hostile .balloon.json payloads so downstream Excel and PDF exports never crash', async () => {
+    const hostile = JSON.stringify({
+      balloons: [
+        {
+          id: '1',
+          charNo: '1',
+          page: -5,
+          x: 'bad',
+          y: null,
+          measuredValues: [null, undefined, '1.002'],
+        },
+      ],
+      fairForm1: { subAssemblies: [null, 123, { partNumber: 'SUB-1' }] },
+      fairForm2: { items: [null, 'bad', { category: 'Process', name: 'Anodize' }] },
+      zoneGrid: { cols: 'not-an-array', rows: [], margins: { top: -5, left: 99 } },
+      shopTemplate: { sampleCount: 99, columns: [null, 'bad'] },
+      tolerances: { decimal: null },
+      balloonStyle: { radiusPx: -999, fontScale: 9999, fillOpacity: 5, shape: 'invalid' },
+    });
+
+    const parsed = parseProjectJson(hostile);
+    expect(parsed.balloons[0].measuredValues).toEqual(['', '', '1.002']);
+    expect(parsed.balloonStyle.radiusPx).toBe(8);
+    expect(parsed.balloonStyle.fontScale).toBe(1.5);
+    expect(parsed.balloonStyle.fillOpacity).toBe(1);
+    expect(parsed.balloonStyle.shape).toBe('circle');
+    expect(parsed.zoneGrid.cols.length).toBeGreaterThan(0);
+    expect(parsed.shopTemplate?.columns.length).toBeGreaterThan(0);
+
+    const as9102Bytes = await generateAs9102FullFairWorkbook(
+      parsed.fairHeader,
+      parsed.fairForm1!,
+      parsed.fairForm2!,
+      parsed.balloons
+    );
+    expect(as9102Bytes.byteLength).toBeGreaterThan(0);
+
+    const shopBytes = await generateShopSheetWorkbook(
+      parsed.fairHeader,
+      parsed.balloons,
+      parsed.tolerances,
+      'hostile.pdf',
+      parsed.shopTemplate
+    );
+    expect(shopBytes.byteLength).toBeGreaterThan(0);
+
+    const pdfBytes = await generatePrintableFairPdfReport({
+      fairHeader: parsed.fairHeader,
+      fairForm1: parsed.fairForm1!,
+      fairForm2: parsed.fairForm2!,
+      balloons: parsed.balloons,
+      tolerances: parsed.tolerances,
+      shopTemplate: parsed.shopTemplate!,
+      fileName: 'hostile.pdf',
+    });
+    expect(pdfBytes.byteLength).toBeGreaterThan(0);
+  });
+
+  it('enforces PRINTBALLOON_MCP_ROOT confinement including case differences and traversal', () => {
+    const prevRoot = process.env.PRINTBALLOON_MCP_ROOT;
+    const root = resolve(process.cwd(), 'src');
+    process.env.PRINTBALLOON_MCP_ROOT =
+      process.platform === 'win32' ? root.toLowerCase() : root;
+    try {
+      expect(() => resolveSafeMcpPath('types.ts')).not.toThrow();
+      expect(() => resolveSafeMcpPath('../package.json')).toThrow(/outside configured/i);
+    } finally {
+      if (prevRoot === undefined) delete process.env.PRINTBALLOON_MCP_ROOT;
+      else process.env.PRINTBALLOON_MCP_ROOT = prevRoot;
+    }
   });
 });

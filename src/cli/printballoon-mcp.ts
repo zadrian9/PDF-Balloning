@@ -5,8 +5,8 @@
  * directly to PrintBalloon's local metrology parser, FAIR readiness auditor,
  * CMM CSV importer, and Excel/PDF exporters without sending any data to the cloud.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve, sep } from 'node:path';
 import * as readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import type { Iso2768LinearClass } from '../types';
@@ -126,13 +126,32 @@ export const MCP_TOOLS = [
   },
 ] as const;
 
+function resolveRealWithAncestors(targetPath: string): string {
+  const abs = resolve(targetPath);
+  if (existsSync(abs)) {
+    return realpathSync(abs);
+  }
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  const realParent = resolveRealWithAncestors(parent);
+  return resolve(realParent, relative(parent, abs));
+}
+
 export function resolveSafeMcpPath(rawPath: string): string {
   const rootEnv = process.env.PRINTBALLOON_MCP_ROOT?.trim();
-  const baseDir = rootEnv ? resolve(rootEnv) : process.cwd();
+  const baseDir = rootEnv
+    ? existsSync(resolve(rootEnv))
+      ? realpathSync(resolve(rootEnv))
+      : resolve(rootEnv)
+    : process.cwd();
   const resolved = resolve(baseDir, rawPath);
   if (rootEnv) {
-    const normalizedRoot = baseDir.endsWith(sep) ? baseDir : `${baseDir}${sep}`;
-    if (resolved !== baseDir && !resolved.startsWith(normalizedRoot)) {
+    const candidate = resolveRealWithAncestors(resolved);
+    const isWin = process.platform === 'win32';
+    const normRoot = isWin ? baseDir.toLowerCase() : baseDir;
+    const normCandidate = isWin ? candidate.toLowerCase() : candidate;
+    const rootWithSep = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+    if (normCandidate !== normRoot && !normCandidate.startsWith(rootWithSep)) {
       throw new Error(
         `Access denied: path "${rawPath}" resolves outside configured PRINTBALLOON_MCP_ROOT.`
       );

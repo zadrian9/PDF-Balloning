@@ -14,6 +14,7 @@ import {
   serializeShopTemplateJson,
   triggerFileDownload,
 } from '../utils/exportExcel';
+import { useRestoreFocus } from '../hooks/useRestoreFocus';
 
 interface FairFormsModalProps {
   isOpen: boolean;
@@ -56,6 +57,7 @@ export const FairFormsModal: React.FC<FairFormsModalProps> = ({
   onExportShopSheet,
   onNotify,
 }) => {
+  useRestoreFocus(isOpen);
   const [activeTab, setActiveTab] = useState<'form1' | 'form2' | 'template'>(initialTab);
   const templateFileRef = useRef<HTMLInputElement>(null);
 

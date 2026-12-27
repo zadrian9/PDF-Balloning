@@ -184,6 +184,8 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<QualityQuickFilter>('all');
   const [rapidGageMode, setRapidGageMode] = useState(false);
+  const [tablePage, setTablePage] = useState(0);
+  const [showAllRows, setShowAllRows] = useState(false);
   const [draggedRowId, setDraggedRowId] = useState<string | null>(null);
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null);
   const [armedDragRowId, setArmedDragRowId] = useState<string | null>(null);
@@ -275,6 +277,34 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
       );
     });
   }, [balloons, quickFilter, searchQuery, shopSampleCount]);
+
+  const PAGE_SIZE = 100;
+  const isPaginated = !showAllRows && filteredBalloons.length > PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(filteredBalloons.length / PAGE_SIZE));
+  const safeTablePage = Math.min(tablePage, totalPages - 1);
+  const pageStart = isPaginated ? safeTablePage * PAGE_SIZE : 0;
+  const visibleBalloons = useMemo(
+    () =>
+      isPaginated
+        ? filteredBalloons.slice(pageStart, pageStart + PAGE_SIZE)
+        : filteredBalloons,
+    [filteredBalloons, isPaginated, pageStart]
+  );
+
+  useEffect(() => {
+    setTablePage(0);
+  }, [searchQuery, quickFilter]);
+
+  useEffect(() => {
+    if (!primarySelectedId || !isPaginated) return;
+    const idx = filteredBalloons.findIndex((b) => b.id === primarySelectedId);
+    if (idx >= 0) {
+      const targetPage = Math.floor(idx / PAGE_SIZE);
+      if (targetPage !== safeTablePage) {
+        setTablePage(targetPage);
+      }
+    }
+  }, [filteredBalloons, isPaginated, primarySelectedId, safeTablePage]);
 
   const insertTextIntoActiveOrSelected = (snippet: string): string | null => {
     const active = activeInputRef.current;
@@ -1083,7 +1113,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
-              {filteredBalloons.map((b, rowIdx) => {
+              {visibleBalloons.map((b, rowIdx) => {
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 const rowEval = evaluateSampleStatus(b, 1);
@@ -1241,7 +1271,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                             el: e.currentTarget,
                           };
                         }}
-                        onKeyDown={(e) => handleMeasurementKeyDown(e, rowIdx, 0)}
+                        onKeyDown={(e) => handleMeasurementKeyDown(e, pageStart + rowIdx, 0)}
                         onChange={(e) => onUpdateField(b.id, 'results', e.target.value)}
                         placeholder="Measured / OK"
                         aria-label="Results"
@@ -1429,7 +1459,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
-              {filteredBalloons.map((b, rowIdx) => {
+              {visibleBalloons.map((b, rowIdx) => {
                 const isSelected = selectedIdSet.has(b.id);
                 const isDropTarget = dragOverRowId === b.id && draggedRowId !== b.id;
                 const canConvertUnit = b.units === 'in' || b.units === 'mm';
@@ -1696,7 +1726,7 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
                             }}
                             type="text"
                             value={val}
-                            onKeyDown={(e) => handleMeasurementKeyDown(e, rowIdx, sIdx)}
+                            onKeyDown={(e) => handleMeasurementKeyDown(e, pageStart + rowIdx, sIdx)}
                             onChange={(e) =>
                               onUpdateMeasuredValue(b.id, sIdx, e.target.value)
                             }
@@ -1760,6 +1790,48 @@ export const InspectionTable: React.FC<InspectionTableProps> = ({
           </table>
         )}
       </div>
+
+      {filteredBalloons.length > PAGE_SIZE && (
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111827] text-[11px] text-slate-600 dark:text-slate-300">
+          <span className="font-mono tabular-nums">
+            {isPaginated
+              ? `Showing ${pageStart + 1}–${Math.min(pageStart + PAGE_SIZE, filteredBalloons.length)} of ${filteredBalloons.length}`
+              : `Showing all ${filteredBalloons.length}`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {isPaginated && (
+              <>
+                <button
+                  type="button"
+                  disabled={safeTablePage === 0}
+                  onClick={() => setTablePage((p) => Math.max(0, p - 1))}
+                  className="h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="font-mono tabular-nums px-1">
+                  {safeTablePage + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeTablePage >= totalPages - 1}
+                  onClick={() => setTablePage((p) => Math.min(totalPages - 1, p + 1))}
+                  className="h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Next
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAllRows((v) => !v)}
+              className="h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {showAllRows ? 'Paginate (100/page)' : 'Show All'}
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

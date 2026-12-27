@@ -35,6 +35,7 @@ import { getBalloonShapeVertices } from '../utils/coordinateMath';
 import { triggerFileDownload } from '../utils/exportExcel';
 import { lookupIso2768Geometric, lookupIso2768Linear } from '../utils/iso2768';
 import { parseStylePresetsJson, serializeStylePresetsJson } from '../utils/stylePresets';
+import { useRestoreFocus } from '../hooks/useRestoreFocus';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -152,6 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClearBrowserCache,
   onNotify,
 }) => {
+  useRestoreFocus(isOpen);
   const [colsInput, setColsInput] = useState(zoneGrid.cols.join(', '));
   const [rowsInput, setRowsInput] = useState(zoneGrid.rows.join(', '));
   const [presetNameInput, setPresetNameInput] = useState('');

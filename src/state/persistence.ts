@@ -243,58 +243,183 @@ export function parseProjectJson(rawText: string): ProjectFileV1 {
       max: typeof item.max === 'string' ? item.max : '',
       units: item.units ?? '',
       inspectionMethod: typeof item.inspectionMethod === 'string' ? item.inspectionMethod : '',
-      measuredValues: Array.isArray(item.measuredValues) ? item.measuredValues.map(String) : [],
+      measuredValues: Array.isArray(item.measuredValues)
+        ? item.measuredValues.map((v) => (v == null ? '' : String(v)))
+        : [],
     }));
 
-  const rawStyle: Partial<BalloonStyle> = obj.balloonStyle ?? {};
+  const rawStyle: Partial<BalloonStyle> =
+    obj.balloonStyle && typeof obj.balloonStyle === 'object' ? obj.balloonStyle : {};
   const sanitizedStyle: BalloonStyle = {
     ...DEFAULT_BALLOON_STYLE,
-    ...rawStyle,
+    shape:
+      rawStyle.shape === 'circle' ||
+      rawStyle.shape === 'hexagon' ||
+      rawStyle.shape === 'square' ||
+      rawStyle.shape === 'flag'
+        ? rawStyle.shape
+        : DEFAULT_BALLOON_STYLE.shape,
     strokeColor: safeHex(rawStyle.strokeColor, DEFAULT_BALLOON_STYLE.strokeColor),
     fillColor: safeHex(rawStyle.fillColor, DEFAULT_BALLOON_STYLE.fillColor),
     textColor: safeHex(rawStyle.textColor, DEFAULT_BALLOON_STYLE.textColor),
+    fillOpacity:
+      typeof rawStyle.fillOpacity === 'number' && Number.isFinite(rawStyle.fillOpacity)
+        ? Math.max(0.1, Math.min(1, rawStyle.fillOpacity))
+        : DEFAULT_BALLOON_STYLE.fillOpacity,
+    radiusPx:
+      typeof rawStyle.radiusPx === 'number' && Number.isFinite(rawStyle.radiusPx)
+        ? Math.max(8, Math.min(24, rawStyle.radiusPx))
+        : DEFAULT_BALLOON_STYLE.radiusPx,
+    fontScale:
+      typeof rawStyle.fontScale === 'number' && Number.isFinite(rawStyle.fontScale)
+        ? Math.max(0.6, Math.min(1.5, rawStyle.fontScale))
+        : DEFAULT_BALLOON_STYLE.fontScale,
+    leaderStyle:
+      rawStyle.leaderStyle === 'none' ||
+      rawStyle.leaderStyle === 'line' ||
+      rawStyle.leaderStyle === 'arrow'
+        ? rawStyle.leaderStyle
+        : DEFAULT_BALLOON_STYLE.leaderStyle,
+    showCaptureBoxes:
+      typeof rawStyle.showCaptureBoxes === 'boolean'
+        ? rawStyle.showCaptureBoxes
+        : DEFAULT_BALLOON_STYLE.showCaptureBoxes,
   };
+
+  const rawForm1: Partial<FairForm1Data> =
+    obj.fairForm1 && typeof obj.fairForm1 === 'object' ? obj.fairForm1 : {};
+  const sanitizedSubAssemblies = Array.isArray(rawForm1.subAssemblies)
+    ? (rawForm1.subAssemblies as unknown[])
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .map((s, idx) => ({
+          id: typeof s.id === 'string' && s.id ? s.id : `sub-${idx}`,
+          partNumber: typeof s.partNumber === 'string' ? s.partNumber : '',
+          partName: typeof s.partName === 'string' ? s.partName : '',
+          partType:
+            s.partType === 'Detail' || s.partType === 'Sub-Assembly'
+              ? (s.partType as 'Detail' | 'Sub-Assembly')
+              : ('Detail' as const),
+          supplier: typeof s.supplier === 'string' ? s.supplier : '',
+          fairIdentifier: typeof s.fairIdentifier === 'string' ? s.fairIdentifier : '',
+        }))
+    : [];
+
+  const rawForm2: Partial<FairForm2Data> =
+    obj.fairForm2 && typeof obj.fairForm2 === 'object' ? obj.fairForm2 : {};
+  const sanitizedForm2Items = Array.isArray(rawForm2.items)
+    ? (rawForm2.items as unknown[])
+        .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+        .map((it, idx) => ({
+          id: typeof it.id === 'string' && it.id ? it.id : `f2-${idx}`,
+          category:
+            it.category === 'Material' ||
+            it.category === 'Special Process' ||
+            it.category === 'Functional Test'
+              ? (it.category as 'Material' | 'Special Process' | 'Functional Test')
+              : ('Material' as const),
+          name: typeof it.name === 'string' ? it.name : '',
+          specification: typeof it.specification === 'string' ? it.specification : '',
+          code: typeof it.code === 'string' ? it.code : '',
+          supplier: typeof it.supplier === 'string' ? it.supplier : '',
+          customerApproval:
+            it.customerApproval === 'Yes' ||
+            it.customerApproval === 'No' ||
+            it.customerApproval === 'N/A'
+              ? (it.customerApproval as 'Yes' | 'No' | 'N/A')
+              : ('N/A' as const),
+          certNumber: typeof it.certNumber === 'string' ? it.certNumber : '',
+          functionalTestNo: typeof it.functionalTestNo === 'string' ? it.functionalTestNo : '',
+          acceptanceReportNo:
+            typeof it.acceptanceReportNo === 'string' ? it.acceptanceReportNo : '',
+          comments: typeof it.comments === 'string' ? it.comments : '',
+        }))
+    : [];
+
+  const rawShop =
+    obj.shopTemplate && typeof obj.shopTemplate === 'object' ? obj.shopTemplate : null;
+  const sanitizedShopCols =
+    rawShop && Array.isArray(rawShop.columns)
+      ? rawShop.columns.filter(
+          (col): col is (typeof DEFAULT_SHOP_TEMPLATE.columns)[number] =>
+            Boolean(
+              col &&
+                typeof col === 'object' &&
+                typeof col.key === 'string' &&
+                typeof col.label === 'string' &&
+                typeof col.visible === 'boolean'
+            )
+        )
+      : [];
+
+  const rawZone: Partial<ZoneGridConfig> =
+    obj.zoneGrid && typeof obj.zoneGrid === 'object' ? obj.zoneGrid : {};
+  const rawZoneCols = Array.isArray(rawZone.cols)
+    ? rawZone.cols.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+    : [];
+  const rawZoneRows = Array.isArray(rawZone.rows)
+    ? rawZone.rows.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    : [];
+  const rawMargins: Partial<ZoneGridConfig['margins']> =
+    rawZone.margins && typeof rawZone.margins === 'object' ? rawZone.margins : {};
+  const clampMargin = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(0.25, v)) : fallback;
+
+  const rawTol: Partial<ToleranceDefaults> =
+    obj.tolerances && typeof obj.tolerances === 'object' ? obj.tolerances : {};
+  const rawDecimal: Partial<ToleranceDefaults['decimal']> =
+    rawTol.decimal && typeof rawTol.decimal === 'object' ? rawTol.decimal : {};
 
   return {
     version: 1,
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
     fileName: typeof obj.fileName === 'string' ? obj.fileName : '',
-    fairHeader: { ...DEFAULT_FAIR_HEADER, ...(obj.fairHeader ?? {}) },
+    fairHeader: {
+      ...DEFAULT_FAIR_HEADER,
+      ...(obj.fairHeader && typeof obj.fairHeader === 'object' ? obj.fairHeader : {}),
+    },
     fairForm1: {
       ...DEFAULT_FAIR_FORM_1,
-      ...(obj.fairForm1 ?? {}),
-      subAssemblies: Array.isArray(obj.fairForm1?.subAssemblies)
-        ? obj.fairForm1.subAssemblies
-        : [],
+      ...rawForm1,
+      subAssemblies: sanitizedSubAssemblies,
     },
     fairForm2: {
       ...DEFAULT_FAIR_FORM_2,
-      ...(obj.fairForm2 ?? {}),
-      items: Array.isArray(obj.fairForm2?.items) ? obj.fairForm2.items : [],
+      ...rawForm2,
+      items: sanitizedForm2Items,
     },
-    shopTemplate: obj.shopTemplate
+    shopTemplate: rawShop
       ? {
           ...DEFAULT_SHOP_TEMPLATE,
-          ...obj.shopTemplate,
-          columns: Array.isArray(obj.shopTemplate.columns)
-            ? obj.shopTemplate.columns
-            : DEFAULT_SHOP_TEMPLATE.columns,
+          ...rawShop,
+          sampleCount:
+            rawShop.sampleCount === 1 ||
+            rawShop.sampleCount === 3 ||
+            rawShop.sampleCount === 5 ||
+            rawShop.sampleCount === 10
+              ? rawShop.sampleCount
+              : DEFAULT_SHOP_TEMPLATE.sampleCount,
+          columns:
+            sanitizedShopCols.length > 0 ? sanitizedShopCols : DEFAULT_SHOP_TEMPLATE.columns,
         }
       : DEFAULT_SHOP_TEMPLATE,
     tolerances: {
       ...DEFAULT_TOLERANCES,
-      ...(obj.tolerances ?? {}),
+      ...rawTol,
       decimal: {
         ...DEFAULT_TOLERANCES.decimal,
-        ...(obj.tolerances?.decimal ?? {}),
+        ...rawDecimal,
       },
     },
     zoneGrid: {
       ...DEFAULT_ZONE_GRID,
-      ...(obj.zoneGrid ?? {}),
+      ...rawZone,
+      cols: rawZoneCols.length > 0 ? rawZoneCols : DEFAULT_ZONE_GRID.cols,
+      rows: rawZoneRows.length > 0 ? rawZoneRows : DEFAULT_ZONE_GRID.rows,
       margins: {
-        ...DEFAULT_ZONE_GRID.margins,
-        ...(obj.zoneGrid?.margins ?? {}),
+        top: clampMargin(rawMargins.top, DEFAULT_ZONE_GRID.margins.top),
+        right: clampMargin(rawMargins.right, DEFAULT_ZONE_GRID.margins.right),
+        bottom: clampMargin(rawMargins.bottom, DEFAULT_ZONE_GRID.margins.bottom),
+        left: clampMargin(rawMargins.left, DEFAULT_ZONE_GRID.margins.left),
       },
     },
     balloonStyle: sanitizedStyle,

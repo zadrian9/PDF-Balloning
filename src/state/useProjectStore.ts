@@ -272,6 +272,10 @@ export function useProjectStore() {
   } | null>(null);
   const dirHandleRef = useRef<FileSystemDirectoryHandleLike | null>(null);
   const lastFocusSyncRef = useRef<number>(0);
+  const sessionIdRef = useRef<string>(sessionId);
+  sessionIdRef.current = sessionId;
+  const hasDocumentRef = useRef<boolean>(Boolean(originalPdfBytes));
+  hasDocumentRef.current = Boolean(originalPdfBytes);
   const storageModeRef = useRef<StorageMode>(storageMode);
   storageModeRef.current = storageMode;
   const folderNeedsReconnectRef = useRef<boolean>(folderNeedsReconnect);
@@ -660,6 +664,7 @@ export function useProjectStore() {
   useEffect(() => {
     const handleFocus = async () => {
       if (storageModeRef.current !== 'folder' || folderNeedsReconnectRef.current) return;
+      if (pendingSaveTimerRef.current !== null) return;
       const handle = dirHandleRef.current;
       if (!handle) return;
       const now = Date.now();
@@ -680,17 +685,33 @@ export function useProjectStore() {
         ]);
         const { toWriteToLocal } = reconcileSessionsByTimestamp(localRecords, folderRecords);
         if (toWriteToLocal.length > 0) {
+          let activeSessionConflict = false;
+          let syncedOthers = 0;
           for (const rec of toWriteToLocal) {
+            if (hasDocumentRef.current && rec.id === sessionIdRef.current) {
+              activeSessionConflict = true;
+              continue;
+            }
             await saveSessionToIndexedDb(rec);
+            syncedOthers += 1;
           }
-          const list = await listRecentSessions();
-          setRecentSessions(list);
-          await refreshStorageMetrics();
-          broadcastSync('sessions-updated');
-          notify(
-            `Synced ${toWriteToLocal.length} updated drawing(s) from "${handle.name}".`,
-            'info'
-          );
+          if (syncedOthers > 0) {
+            const list = await listRecentSessions();
+            setRecentSessions(list);
+            await refreshStorageMetrics();
+            broadcastSync('sessions-updated');
+          }
+          if (activeSessionConflict) {
+            notify(
+              `External update detected for the open drawing in "${handle.name}". Use Reload from Folder in Settings to load it.`,
+              'warning'
+            );
+          } else if (syncedOthers > 0) {
+            notify(
+              `Synced ${syncedOthers} updated drawing(s) from "${handle.name}".`,
+              'info'
+            );
+          }
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotFoundError') {

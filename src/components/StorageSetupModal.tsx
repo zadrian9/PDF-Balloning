@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { FolderOpen, HardDrive, ShieldCheck } from 'lucide-react';
+import { useRestoreFocus } from '../hooks/useRestoreFocus';
 
 interface StorageSetupModalProps {
   isOpen: boolean;
@@ -14,6 +15,8 @@ export const StorageSetupModal: React.FC<StorageSetupModalProps> = ({
   onChooseBrowserCache,
   onChooseLocalFolder,
 }) => {
+  useRestoreFocus(isOpen);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {

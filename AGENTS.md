@@ -148,7 +148,7 @@ This document tracks architecture invariants, completed milestones, known browse
 
 ```bash
 npx tsc --noEmit                      # Zero strict TypeScript errors
-npm test                              # Vitest unit & integration suite (10 suites / 89 tests passing)
+npm test                              # Vitest unit & integration suite (10 suites / 91 tests passing)
 npm run cli -- parse "Ø25 H7"         # Local headless CLI smoke check
 npm run build                         # Confirm dist/index.html uses relative ./assets/ paths & emits sw.js + manifest.webmanifest
 ```
