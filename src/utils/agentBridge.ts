@@ -56,6 +56,8 @@ export interface PrintBalloonAgentAPI {
   readonly llmsTxtUrl: string;
   getCapabilities: () => {
     version: string;
+    apiVersion: string;
+    schemaVersion: number;
     airGapped: true;
     standards: string[];
     webMcpTools: string[];
@@ -63,6 +65,8 @@ export interface PrintBalloonAgentAPI {
     llmsTxtUrl: string;
   };
   getState: () => AgentWorkspaceSnapshot;
+  undo: () => boolean;
+  redo: () => boolean;
   loadSampleDrawing: () => Promise<void>;
   parseCallout: (callout: string, overrides?: Partial<ToleranceDefaults>) => ParsedDimension;
   addBalloon: (input: AddAgentBalloonInput) => BalloonItem;
@@ -119,6 +123,10 @@ export interface PrintBalloonAgentAPI {
 
 export interface AgentBridgeController {
   getSnapshot: () => Omit<AgentWorkspaceSnapshot, 'readiness'>;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undo?: () => void;
+  redo?: () => void;
   loadSampleDrawing: () => Promise<void>;
   addProgrammaticBalloon: (input: AddAgentBalloonInput) => BalloonItem;
   updateBalloonField: <K extends keyof BalloonItem>(
@@ -244,6 +252,8 @@ export function registerAgentBridge(
 
     getCapabilities: () => ({
       version: '1.0.0',
+      apiVersion: '1.0.0',
+      schemaVersion: 1,
       airGapped: true,
       standards: ['AS9102 Rev C', 'ASME Y14.5', 'ISO 2768-1/2', 'ISO 286-1/2'],
       webMcpTools: [...WEBMCP_TOOL_NAMES],
@@ -252,6 +262,20 @@ export function registerAgentBridge(
     }),
 
     getState: buildState,
+
+    undo: () => {
+      const ctrl = getController();
+      if (!ctrl.undo || ctrl.canUndo === false) return false;
+      ctrl.undo();
+      return true;
+    },
+
+    redo: () => {
+      const ctrl = getController();
+      if (!ctrl.redo || ctrl.canRedo === false) return false;
+      ctrl.redo();
+      return true;
+    },
 
     loadSampleDrawing: () => getController().loadSampleDrawing(),
 

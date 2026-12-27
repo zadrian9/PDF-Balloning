@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   deleteSessionFromFolder,
   formatBytes,
+  mergeImportedProject,
   readSessionsFromFolder,
   reconcileSessionsByTimestamp,
   sanitizeFolderFileId,
@@ -15,6 +16,9 @@ import {
   DEFAULT_FAIR_HEADER,
   DEFAULT_TOLERANCES,
   DEFAULT_ZONE_GRID,
+  type BalloonItem,
+  type ProjectFileV1,
+  type RevisionCloud,
   type StoredSessionRecord,
 } from '../../types';
 
@@ -235,5 +239,72 @@ describe('github-localfirst-workflow Static Compliance Checks', () => {
     expect(modal).toContain('WEBMCP_TOOL_NAMES');
     expect(modal).toContain('watermarkApplyToBalloonedPdf');
     expect(modal).toContain('aria-controls=');
+  });
+
+  it('merges imported projects without ID collisions and keeps package/metadata free of cloud leftovers', () => {
+    const existingBalloon: BalloonItem = {
+      id: 'b-1',
+      charNo: '1',
+      page: 1,
+      x: 0.2,
+      y: 0.2,
+      source: 'manual',
+      refLocation: 'A1',
+      designator: '',
+      requirement: '1.000 ±.005',
+      results: '',
+      tooling: '',
+      ncrNumber: '',
+      comments: '',
+      qty: '1',
+      featureType: 'Linear',
+      nominal: '1.000',
+      tolPlus: '+.005',
+      tolMinus: '-.005',
+      min: '0.995',
+      max: '1.005',
+      units: 'in',
+      inspectionMethod: '',
+      measuredValues: [],
+    };
+    const existingCloud: RevisionCloud = {
+      id: 'c-1',
+      page: 1,
+      rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+      label: 'REV B',
+      color: '#DC2626',
+    };
+    const imported: ProjectFileV1 = {
+      version: 1,
+      savedAt: '2026-12-27T12:00:00.000Z',
+      fileName: 'other.pdf',
+      fairHeader: DEFAULT_FAIR_HEADER,
+      tolerances: DEFAULT_TOLERANCES,
+      zoneGrid: DEFAULT_ZONE_GRID,
+      balloonStyle: DEFAULT_BALLOON_STYLE,
+      balloons: [{ ...existingBalloon, charNo: '2' }],
+      revisionClouds: [{ ...existingCloud, label: 'REV C' }],
+    };
+
+    const merged = mergeImportedProject([existingBalloon], [existingCloud], imported);
+    expect(merged.balloons).toHaveLength(2);
+    expect(merged.balloons[0].id).toBe('b-1');
+    expect(merged.balloons[1].id).toBe('b-1-imp-1');
+    expect(merged.revisionClouds).toHaveLength(2);
+    expect(merged.revisionClouds[1].id).toBe('c-1-imp-1');
+
+    const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    expect(pkg.dependencies).not.toHaveProperty('@google/genai');
+    expect(pkg.dependencies).not.toHaveProperty('express');
+    expect(pkg.dependencies).not.toHaveProperty('dotenv');
+    expect(pkg.devDependencies).not.toHaveProperty('@types/express');
+
+    const metadata = JSON.parse(readFileSync(resolve(process.cwd(), 'metadata.json'), 'utf8')) as {
+      majorCapabilities: string[];
+    };
+    expect(metadata.majorCapabilities).toEqual([]);
   });
 });

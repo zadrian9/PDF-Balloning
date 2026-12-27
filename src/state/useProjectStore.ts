@@ -26,6 +26,7 @@ import {
   type NumberingConfig,
   type OcrRotation,
   type PrintUnitMode,
+  type ProjectFileV1,
   type RecentSessionSummary,
   type RevisionCloud,
   type ShopTemplateConfig,
@@ -68,6 +69,7 @@ import {
   clearDirectoryHandleFromIndexedDb,
   deleteSessionFromFolder,
   deleteSessionFromIndexedDb,
+  hasCompletedStorageSetup,
   isDirectoryPickerSupported,
   listAllStoredSessionRecords,
   listRecentSessions,
@@ -75,6 +77,8 @@ import {
   loadSavedExportBranding,
   loadSessionFromIndexedDb,
   loadStorageMode,
+  markStorageSetupDone,
+  mergeImportedProject,
   parseProjectJson,
   readSessionsFromFolder,
   reconcileSessionsByTimestamp,
@@ -259,7 +263,15 @@ export function useProjectStore() {
   });
   const [currentProjectBytes, setCurrentProjectBytes] = useState<number>(0);
   const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatus>('unavailable');
+  const [needsStorageSetup, setNeedsStorageSetup] = useState<boolean>(
+    () => !hasCompletedStorageSetup()
+  );
+  const [pendingProjectImport, setPendingProjectImport] = useState<{
+    sourceLabel: string;
+    project: ProjectFileV1;
+  } | null>(null);
   const dirHandleRef = useRef<FileSystemDirectoryHandleLike | null>(null);
+  const lastFocusSyncRef = useRef<number>(0);
   const storageModeRef = useRef<StorageMode>(storageMode);
   storageModeRef.current = storageMode;
   const folderNeedsReconnectRef = useRef<boolean>(folderNeedsReconnect);
@@ -643,6 +655,53 @@ export function useProjectStore() {
       window.removeEventListener('pagehide', flushPendingSave);
     };
   }, []);
+
+  // Re-scan linked Direct Local Folder on window.focus for externally synced edits
+  useEffect(() => {
+    const handleFocus = async () => {
+      if (storageModeRef.current !== 'folder' || folderNeedsReconnectRef.current) return;
+      const handle = dirHandleRef.current;
+      if (!handle) return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 5000) return;
+      lastFocusSyncRef.current = now;
+      try {
+        const perm = handle.queryPermission
+          ? await handle.queryPermission({ mode: 'readwrite' })
+          : 'granted';
+        if (perm !== 'granted') {
+          setFolderNeedsReconnect(true);
+          setSaveStatus('cached-disconnected');
+          return;
+        }
+        const [localRecords, folderRecords] = await Promise.all([
+          listAllStoredSessionRecords(),
+          readSessionsFromFolder(handle),
+        ]);
+        const { toWriteToLocal } = reconcileSessionsByTimestamp(localRecords, folderRecords);
+        if (toWriteToLocal.length > 0) {
+          for (const rec of toWriteToLocal) {
+            await saveSessionToIndexedDb(rec);
+          }
+          const list = await listRecentSessions();
+          setRecentSessions(list);
+          await refreshStorageMetrics();
+          broadcastSync('sessions-updated');
+          notify(
+            `Synced ${toWriteToLocal.length} updated drawing(s) from "${handle.name}".`,
+            'info'
+          );
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') {
+          await fallbackToBrowserFromStaleFolder();
+        }
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [broadcastSync, fallbackToBrowserFromStaleFolder, notify, refreshStorageMetrics]);
 
   const syncHistoryMeta = useCallback(() => {
     setHistoryMeta({
@@ -1098,6 +1157,8 @@ export function useProjectStore() {
       setFolderNeedsReconnect(false);
       setStorageMode('folder');
       saveStorageMode('folder');
+      markStorageSetupDone();
+      setNeedsStorageSetup(false);
       setSaveStatus('saved');
       await saveDirectoryHandleToIndexedDb(handle);
       broadcastSync('storage-mode-changed');
@@ -1119,11 +1180,26 @@ export function useProjectStore() {
     setFolderNeedsReconnect(false);
     setStorageMode('browser');
     saveStorageMode('browser');
+    markStorageSetupDone();
+    setNeedsStorageSetup(false);
     setSaveStatus('saved');
     await clearDirectoryHandleFromIndexedDb();
     broadcastSync('storage-mode-changed');
     notify('Switched to Browser Cache (IndexedDB).', 'info');
   }, [broadcastSync, notify]);
+
+  const completeStorageSetupWithBrowser = useCallback(() => {
+    saveStorageMode('browser');
+    markStorageSetupDone();
+    setNeedsStorageSetup(false);
+    setStorageMode('browser');
+  }, []);
+
+  const completeStorageSetupWithFolder = useCallback(async () => {
+    markStorageSetupDone();
+    setNeedsStorageSetup(false);
+    await chooseLocalFolder();
+  }, [chooseLocalFolder]);
 
   const reconnectLocalFolder = useCallback(async () => {
     const handle = dirHandleRef.current ?? (await loadDirectoryHandleFromIndexedDb());
@@ -1190,10 +1266,32 @@ export function useProjectStore() {
     }
   }, [notify, refreshPersistenceStatus]);
 
-  const loadProjectJsonText = useCallback(
-    (text: string, sourceLabel = 'project.balloon.json') => {
-      const project = parseProjectJson(text);
+  const applyParsedProject = useCallback(
+    (project: ProjectFileV1, sourceLabel: string, mode: 'replace' | 'merge') => {
       pushHistorySnapshot();
+      if (mode === 'merge') {
+        const merged = mergeImportedProject(
+          balloonsRef.current,
+          revisionCloudsRef.current,
+          project
+        );
+        setBalloons(merged.balloons);
+        setRevisionClouds(merged.revisionClouds);
+        setFairHeader((prev) => ({
+          partNumber: prev.partNumber || project.fairHeader.partNumber,
+          partName: prev.partName || project.fairHeader.partName,
+          serialNumber: prev.serialNumber || project.fairHeader.serialNumber,
+          fairIdentifier: prev.fairIdentifier || project.fairHeader.fairIdentifier,
+        }));
+        setAutoCandidates([]);
+        setSelectedCloudId(null);
+        notify(
+          `Merged "${sourceLabel}" (+${merged.addedBalloons} characteristics, +${merged.addedClouds} clouds).`,
+          'success'
+        );
+        return;
+      }
+
       setFairHeader(project.fairHeader);
       setFairForm1({ ...DEFAULT_FAIR_FORM_1, ...(project.fairForm1 ?? {}) });
       setFairForm2({ ...DEFAULT_FAIR_FORM_2, ...(project.fairForm2 ?? {}) });
@@ -1214,22 +1312,48 @@ export function useProjectStore() {
         `Imported "${sourceLabel}" (${project.balloons.length} characteristics).`,
         'success'
       );
-      return project;
     },
     [notify, pushHistorySnapshot, setExportBranding]
+  );
+
+  const loadProjectJsonText = useCallback(
+    (text: string, sourceLabel = 'project.balloon.json') => {
+      const project = parseProjectJson(text);
+      applyParsedProject(project, sourceLabel, 'replace');
+      return project;
+    },
+    [applyParsedProject]
   );
 
   const loadProjectJsonFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
-        loadProjectJsonText(text, file.name);
+        const project = parseProjectJson(text);
+        if (balloonsRef.current.length > 0 || revisionCloudsRef.current.length > 0) {
+          setPendingProjectImport({ sourceLabel: file.name, project });
+        } else {
+          applyParsedProject(project, file.name, 'replace');
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Could not parse .balloon.json file.', 'error');
       }
     },
-    [loadProjectJsonText, notify]
+    [applyParsedProject, notify]
   );
+
+  const confirmProjectImport = useCallback(
+    (mode: 'replace' | 'merge') => {
+      if (!pendingProjectImport) return;
+      applyParsedProject(pendingProjectImport.project, pendingProjectImport.sourceLabel, mode);
+      setPendingProjectImport(null);
+    },
+    [applyParsedProject, pendingProjectImport]
+  );
+
+  const cancelProjectImport = useCallback(() => {
+    setPendingProjectImport(null);
+  }, []);
 
   // Selection helpers
   const setSelectedId = useCallback((id: string | null) => {
@@ -2405,9 +2529,15 @@ export function useProjectStore() {
     storageEstimate,
     currentProjectBytes,
     persistenceStatus,
+    needsStorageSetup,
+    pendingProjectImport,
     directoryPickerSupported: isDirectoryPickerSupported(),
     chooseLocalFolder,
     switchToBrowserCache,
+    completeStorageSetupWithBrowser,
+    completeStorageSetupWithFolder,
+    confirmProjectImport,
+    cancelProjectImport,
     reconnectLocalFolder,
     reloadFromLocalFolder,
     requestPersistentStorage,

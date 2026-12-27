@@ -33,6 +33,7 @@ const DIRECTORY_HANDLE_KEY = 'localFolderHandle';
 const MAX_RECENT_SESSIONS = 12;
 const BRANDING_STORAGE_KEY = 'printballoon.exportBranding.v1';
 const STORAGE_MODE_KEY = 'printballoon.storageMode.v1';
+const STORAGE_SETUP_DONE_KEY = 'printballoon.storageSetupDone.v1';
 export const STORAGE_SYNC_CHANNEL = 'printballoon.sync.v1';
 const MAX_LOGO_DATA_URL_CHARS = 700_000;
 
@@ -573,6 +574,69 @@ export function saveStorageMode(mode: StorageMode): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function hasCompletedStorageSetup(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(STORAGE_SETUP_DONE_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function markStorageSetupDone(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_SETUP_DONE_KEY, '1');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function mergeImportedProject(
+  currentBalloons: BalloonItem[],
+  currentClouds: RevisionCloud[],
+  importedProject: ProjectFileV1
+): {
+  balloons: BalloonItem[];
+  revisionClouds: RevisionCloud[];
+  addedBalloons: number;
+  addedClouds: number;
+} {
+  const usedBalloonIds = new Set(currentBalloons.map((b) => b.id));
+  const mergedBalloons = [...currentBalloons];
+  for (const item of importedProject.balloons) {
+    let nextId = item.id;
+    let suffix = 1;
+    while (usedBalloonIds.has(nextId)) {
+      nextId = `${item.id}-imp-${suffix}`;
+      suffix += 1;
+    }
+    usedBalloonIds.add(nextId);
+    mergedBalloons.push(nextId === item.id ? item : { ...item, id: nextId });
+  }
+
+  const usedCloudIds = new Set(currentClouds.map((c) => c.id));
+  const mergedClouds = [...currentClouds];
+  const incomingClouds = importedProject.revisionClouds ?? [];
+  for (const cloud of incomingClouds) {
+    let nextId = cloud.id;
+    let suffix = 1;
+    while (usedCloudIds.has(nextId)) {
+      nextId = `${cloud.id}-imp-${suffix}`;
+      suffix += 1;
+    }
+    usedCloudIds.add(nextId);
+    mergedClouds.push(nextId === cloud.id ? cloud : { ...cloud, id: nextId });
+  }
+
+  return {
+    balloons: mergedBalloons,
+    revisionClouds: mergedClouds,
+    addedBalloons: importedProject.balloons.length,
+    addedClouds: incomingClouds.length,
+  };
 }
 
 export async function saveDirectoryHandleToIndexedDb(

@@ -7,6 +7,7 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { SheetThumbnailDrawer } from './components/SheetThumbnailDrawer';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { StorageSetupModal } from './components/StorageSetupModal';
 import { Toolbar } from './components/Toolbar';
 import { downloadProjectJson } from './state/persistence';
 import { useProjectStore } from './state/useProjectStore';
@@ -72,7 +73,9 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (shortcutsOpen) {
+        if (store.pendingProjectImport) {
+          store.cancelProjectImport();
+        } else if (shortcutsOpen) {
           setShortcutsOpen(false);
         } else if (readinessOpen) {
           setReadinessOpen(false);
@@ -422,6 +425,10 @@ export default function App() {
       revisionClouds: store.revisionClouds,
       selectedIds: store.selectedIds,
     }),
+    canUndo: store.canUndo,
+    canRedo: store.canRedo,
+    undo: store.undo,
+    redo: store.redo,
     loadSampleDrawing: store.loadSampleDrawing,
     addProgrammaticBalloon: store.addProgrammaticBalloon,
     updateBalloonField: store.updateBalloonField,
@@ -727,6 +734,67 @@ export default function App() {
       />
 
       <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <StorageSetupModal
+        isOpen={store.needsStorageSetup}
+        directoryPickerSupported={store.directoryPickerSupported}
+        onChooseBrowserCache={store.completeStorageSetupWithBrowser}
+        onChooseLocalFolder={() => void store.completeStorageSetupWithFolder()}
+      />
+
+      {store.pendingProjectImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-project-mode-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) store.cancelProjectImport();
+          }}
+        >
+          <div className="w-full max-w-md rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <h2
+                id="import-project-mode-title"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+              >
+                Import Project Characteristics
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {store.pendingProjectImport.sourceLabel} ({store.pendingProjectImport.project.balloons.length}{' '}
+                characteristics)
+              </p>
+            </div>
+            <div className="px-5 py-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Your workspace currently has {store.balloons.length} characteristic(s). Would you like
+              to merge the imported characteristics with your current work, or replace them?
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 bg-slate-50 dark:bg-[#0B0F17] border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={store.cancelProjectImport}
+                className="h-8 px-3 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => store.confirmProjectImport('merge')}
+                className="h-8 px-3 text-xs font-medium rounded-md text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer"
+              >
+                Merge with Current
+              </button>
+              <button
+                type="button"
+                onClick={() => store.confirmProjectImport('replace')}
+                className="h-8 px-3 text-xs font-medium rounded-md text-white bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer"
+              >
+                Replace Current
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <OfflineIndicator />
 
